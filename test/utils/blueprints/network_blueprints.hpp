@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <mockturtle/networks/sequential.hpp>
 #include <mockturtle/views/names_view.hpp>
 
 namespace blueprints
@@ -443,6 +444,35 @@ mockturtle::names_view<Ntk> parity_network()
     const auto new_n60 = ntk.create_and(new_n38, ntk.create_not(new_n59));
     const auto new_n61 = ntk.create_and(ntk.create_not(new_n38), new_n59);
     ntk.create_po(ntk.create_or(new_n60, new_n61), "po0");
+
+    return ntk;
+}
+
+/**
+ * @brief Delay-line memory cell: one register whose return line recirculates the stored bit.
+ *
+ * The register stores `in` while `load` is 1 and holds its value while `load` is 0. Output `out` reads the register,
+ * which resets to 1.
+ *
+ * @tparam Ntk Sequential logic network type.
+ * @return The delay-line memory cell.
+ */
+template <typename Ntk>
+mockturtle::names_view<Ntk> delay_line_memory_network()
+{
+    mockturtle::names_view<Ntk> ntk{};
+
+    const auto load = ntk.create_pi("load");
+    const auto in   = ntk.create_pi("in");
+
+    const auto q = ntk.create_ro();
+    ntk.set_name(q, "q");
+    ntk.set_register(0, {.init = mockturtle::register_init::one});
+
+    const auto next = ntk.create_or(ntk.create_and(load, in), ntk.create_and(ntk.create_not(load), q));
+
+    ntk.create_po(q, "out");
+    ntk.create_ri(next);
 
     return ntk;
 }

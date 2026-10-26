@@ -33,8 +33,10 @@
 #include <kitty/dynamic_truth_table.hpp>
 #include <kitty/operations.hpp>
 #include <mockturtle/algorithms/simulation.hpp>
+#include <mockturtle/algorithms/simulation_sequential.hpp>
 #include <mockturtle/networks/aig.hpp>
 #include <mockturtle/networks/mig.hpp>
+#include <mockturtle/networks/sequential.hpp>
 #include <mockturtle/networks/xag.hpp>
 
 #include <array>
@@ -274,4 +276,22 @@ TEST_CASE("Convert every two- and three-input function without losing the interf
             verify(convert_network<named_mig_network>(source), "MIG");
         }
     }
+}
+
+TEST_CASE("Sequential network conversion preserves registers", "[network-conversion]")
+{
+    const auto source = blueprints::delay_line_memory_network<mockturtle::sequential<mockturtle::aig_network>>();
+    const auto converted =
+        convert_network<mockturtle::names_view<mockturtle::sequential<technology_network>>>(source);
+
+    CHECK(converted.num_pis() == 2u);
+    CHECK(converted.num_pos() == 1u);
+    CHECK(converted.num_registers() == 1u);
+
+    // inputs per cycle: (load, in); the register resets to 1, loads 0, holds through in = 1, loads 1, and holds
+    const mockturtle::stimulus_simulator stimulus{{{false, false}, {true, false}, {false, true}, {true, true}, {false, false}}};
+    const std::vector<std::vector<bool>> expected{{true}, {true}, {false}, {false}, {true}};
+
+    REQUIRE(mockturtle::simulate_sequential<bool>(source, 5, stimulus).outputs == expected);
+    CHECK(mockturtle::simulate_sequential<bool>(converted, 5, stimulus).outputs == expected);
 }
