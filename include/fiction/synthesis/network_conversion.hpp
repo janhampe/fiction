@@ -26,7 +26,6 @@
 #include <mockturtle/utils/node_map.hpp>
 #include <mockturtle/views/topo_view.hpp>
 
-#include <cassert>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -73,6 +72,17 @@ class convert_network_impl<NtkDest, NtkSrc, false>
         auto  init     = mockturtle::initialize_copy_network<NtkDest>(ntk);
         auto& ntk_dest = init.first;
         auto& old2new  = init.second;
+
+        // a sequential network expects its register outputs after all primary inputs
+        if constexpr (mockturtle::has_foreach_ro_v<TopoNtkSrc> && mockturtle::has_create_ro_v<NtkDest>)
+        {
+            ntk.foreach_ro(
+                [this, &ntk_dest, &old2new](const auto& ro, const auto i)
+                {
+                    old2new[ro] = ntk_dest.create_ro();
+                    ntk_dest.set_register(i, ntk.register_at(i));
+                });
+        }
 
         const auto gather_fanin_signals = [this, &ntk_dest, &old2new](const auto& n)
         {
@@ -188,14 +198,20 @@ class convert_network_impl<NtkDest, NtkSrc, false>
                 }
             });
 
-        ntk.foreach_po(
-            [this, &ntk_dest, &old2new](const auto& po)
-            {
-                const auto tgt_signal = old2new[ntk.get_node(po)];
-                const auto tgt_po     = ntk.is_complemented(po) ? ntk_dest.create_not(tgt_signal) : tgt_signal;
+        const auto target_signal = [this, &ntk_dest, &old2new](const auto& f)
+        {
+            const auto tgt_signal = old2new[ntk.get_node(f)];
 
-                ntk_dest.create_po(tgt_po);
-            });
+            return ntk.is_complemented(f) ? ntk_dest.create_not(tgt_signal) : tgt_signal;
+        };
+
+        ntk.foreach_po([&ntk_dest, &target_signal](const auto& po) { ntk_dest.create_po(target_signal(po)); });
+
+        // a sequential network expects its register inputs after all primary outputs
+        if constexpr (mockturtle::has_foreach_ri_v<TopoNtkSrc> && mockturtle::has_create_ri_v<NtkDest>)
+        {
+            ntk.foreach_ri([&ntk_dest, &target_signal](const auto& ri) { ntk_dest.create_ri(target_signal(ri)); });
+        }
 
         // restore signal names if applicable
         networks::restore_names(ntk, ntk_dest, old2new);
@@ -214,6 +230,9 @@ class convert_network_impl<NtkDest, NtkSrc, false>
  * `mockturtle::cleanup_dangling`. However, it supports real buffer nodes used for fanouts and path balancing in
  * fiction.
  *
+ * A sequential `ntk`, such as a `mockturtle::sequential` network, converts into a sequential `NtkDest`. The result
+ * keeps every register with its register information, including the reset value.
+ *
  * @note If `NtkDest` and `NtkSrc` are of the same type, this function returns `ntk` cleaned using
  * `mockturtle::cleanup_dangling`.
  *
@@ -222,6 +241,7 @@ class convert_network_impl<NtkDest, NtkSrc, false>
  * @param ntk The input logic network.
  * @return A logic network of type `NtkDest` that is logically equivalent to `ntk`.
  * @throws std::invalid_argument If a source gate has neither a supported gate operation nor a truth table.
+ * @throws std::invalid_argument If `ntk` contains registers and `NtkDest` cannot hold registers.
  */
 template <typename NtkDest, typename NtkSrc>
     requires mockturtle::is_network_type_v<NtkSrc> && mockturtle::is_network_type_v<NtkDest> &&
@@ -235,9 +255,13 @@ template <typename NtkDest, typename NtkSrc>
              mockturtle::has_create_maj_v<NtkDest>
 NtkDest convert_network(const NtkSrc& ntk)
 {
-    // TODO handle ci/ro/etc...
-
-    assert(ntk.is_combinational() && "Network has to be combinational");
+    if constexpr (!mockturtle::has_create_ro_v<NtkDest>)
+    {
+        if (!ntk.is_combinational())
+        {
+            throw std::invalid_argument("network conversion requires a target network type that can hold registers");
+        }
+    }
 
     return detail::convert_network_impl<NtkDest, NtkSrc>{ntk}.run();
 }

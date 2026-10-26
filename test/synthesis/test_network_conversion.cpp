@@ -40,6 +40,7 @@
 #include <mockturtle/networks/xag.hpp>
 
 #include <array>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -280,18 +281,38 @@ TEST_CASE("Convert every two- and three-input function without losing the interf
 
 TEST_CASE("Sequential network conversion preserves registers", "[network-conversion]")
 {
-    const auto source = blueprints::delay_line_memory_network<mockturtle::sequential<mockturtle::aig_network>>();
-    const auto converted =
-        convert_network<mockturtle::names_view<mockturtle::sequential<technology_network>>>(source);
+    using seq_tec = mockturtle::names_view<mockturtle::sequential<technology_network>>;
 
-    CHECK(converted.num_pis() == 2u);
-    CHECK(converted.num_pos() == 1u);
-    CHECK(converted.num_registers() == 1u);
+    const auto source = blueprints::delay_line_memory_network<mockturtle::sequential<mockturtle::aig_network>>();
 
     // inputs per cycle: (load, in); the register resets to 1, loads 0, holds through in = 1, loads 1, and holds
-    const mockturtle::stimulus_simulator stimulus{{{false, false}, {true, false}, {false, true}, {true, true}, {false, false}}};
+    const mockturtle::stimulus_simulator stimulus{
+        {{false, false}, {true, false}, {false, true}, {true, true}, {false, false}}};
     const std::vector<std::vector<bool>> expected{{true}, {true}, {false}, {false}, {true}};
 
     REQUIRE(mockturtle::simulate_sequential<bool>(source, 5, stimulus).outputs == expected);
-    CHECK(mockturtle::simulate_sequential<bool>(converted, 5, stimulus).outputs == expected);
+
+    const auto check_registers = [&stimulus, &expected](const auto& converted)
+    {
+        CHECK(converted.num_pis() == 2u);
+        CHECK(converted.num_pos() == 1u);
+        CHECK(converted.num_registers() == 1u);
+        CHECK(mockturtle::simulate_sequential<bool>(converted, 5, stimulus).outputs == expected);
+    };
+
+    SECTION("into another network type")
+    {
+        check_registers(convert_network<seq_tec>(source));
+    }
+    SECTION("into the same network type")
+    {
+        check_registers(convert_network<seq_tec>(convert_network<seq_tec>(source)));
+    }
+}
+
+TEST_CASE("Sequential network conversion requires a target type with registers", "[network-conversion]")
+{
+    const auto source = blueprints::delay_line_memory_network<mockturtle::sequential<mockturtle::aig_network>>();
+
+    CHECK_THROWS_AS(convert_network<technology_network>(source), std::invalid_argument);
 }
