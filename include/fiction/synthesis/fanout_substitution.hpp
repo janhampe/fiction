@@ -142,6 +142,18 @@ class fanout_substitution_impl
         ntk_topo.foreach_pi([this, &substituted, &old2new](const auto& pi)
                             { generate_fanout_tree(substituted, pi, old2new); });
 
+        // a sequential network expects its register outputs after all primary inputs
+        if constexpr (mockturtle::has_foreach_ro_v<NtkDest>)
+        {
+            ntk_topo.foreach_ro(
+                [this, &substituted, &old2new](const auto& ro, const auto i)
+                {
+                    old2new[ro] = substituted.create_ro();
+                    substituted.set_register(i, ntk_topo.register_at(i));
+                    generate_fanout_tree(substituted, ro, old2new);
+                });
+        }
+
         utils::progress_reporter progress{ps.on_progress, "substituting fanouts", ntk_topo.num_gates()};
         ntk_topo.foreach_gate(
             [&, this](const auto& n)
@@ -180,18 +192,24 @@ class fanout_substitution_impl
                 progress.advance();
             });
 
-        // add primary outputs to finalize the network
-        ntk_topo.foreach_po(
-            [this, &old2new, &substituted](const auto& po)
-            {
-                const auto po_node    = ntk_topo.get_node(po);
-                auto       tgt_signal = old2new[po_node];
-                auto       tgt_po     = get_fanout(substituted, po_node, tgt_signal);
+        // outputs draw from the fanout trees of their drivers
+        const auto output_signal = [this, &old2new, &substituted](const auto& f)
+        {
+            const auto node   = ntk_topo.get_node(f);
+            const auto branch = get_fanout(substituted, node, old2new[node]);
 
-                tgt_po = ntk_topo.is_complemented(po) ? substituted.create_not(tgt_signal) : tgt_po;
+            return ntk_topo.is_complemented(f) ? substituted.create_not(branch) : branch;
+        };
 
-                substituted.create_po(tgt_po);
-            });
+        ntk_topo.foreach_po([&substituted, &output_signal](const auto& po)
+                            { substituted.create_po(output_signal(po)); });
+
+        // a sequential network expects its register inputs after all primary outputs
+        if constexpr (mockturtle::has_foreach_ri_v<NtkDest>)
+        {
+            ntk_topo.foreach_ri([&substituted, &output_signal](const auto& ri)
+                                { substituted.create_ri(output_signal(ri)); });
+        }
 
         // restore signal names if applicable
         networks::restore_names(ntk_topo, substituted, old2new);
@@ -468,6 +486,9 @@ class is_fanout_substituted_impl
  * The returned network is newly created from scratch because its type `NtkDest` may differ from `NtkSrc`.
  * Repeated nonconstant inputs use distinct routing branches when `NtkDest` preserves buffer nodes.
  *
+ * A sequential `ntk_src` requires a sequential `NtkDest`, such as a `mockturtle::sequential` network. The result keeps
+ * every register with its register information. Register outputs receive fanout trees like primary inputs.
+ *
  * @note The physical design algorithms natively provided in fiction do not require their input networks to be
  * fanout-substituted. If that is necessary, they will do it themselves. Providing already substituted networks does
  * however allow for the control over maximum output degrees.
@@ -477,7 +498,8 @@ class is_fanout_substituted_impl
  * @param ntk_src The input logic network.
  * @param ps Parameters.
  * @return A fanout-substituted logic network of type `NtkDest` that is logically equivalent to `ntk_src`.
- * @throws std::invalid_argument If `ps.degree` is less than two or `ps.threshold` is zero.
+ * @throws std::invalid_argument If `ps.degree` is less than two or `ps.threshold` is zero, or if `ntk_src` contains
+ * registers and `NtkDest` cannot hold registers.
  */
 template <typename NtkDest, typename NtkSrc>
     requires mockturtle::is_network_type_v<NtkSrc> && mockturtle::is_network_type_v<NtkDest> &&

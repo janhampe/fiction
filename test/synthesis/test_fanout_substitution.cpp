@@ -32,8 +32,11 @@
 
 #include <kitty/constructors.hpp>
 #include <kitty/dynamic_truth_table.hpp>
+#include <mockturtle/algorithms/simulation_sequential.hpp>
 #include <mockturtle/networks/aig.hpp>
+#include <mockturtle/networks/sequential.hpp>
 #include <mockturtle/utils/node_map.hpp>
+#include <mockturtle/views/names_view.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -331,4 +334,34 @@ TEST_CASE("Fanout checks accept progress callbacks whose copies throw", "[fanout
                                       .on_progress = throwing_copy_progress{}};
     const auto                 substituted = is_fanout_substituted(network, std::move(params));
     CHECK(substituted == expected);
+}
+
+TEST_CASE("Fanout substitution preserves registers", "[fanout-substitution]")
+{
+    using seq_tec = mockturtle::names_view<mockturtle::sequential<technology_network>>;
+
+    // the register output drives both the output and the next-state logic
+    const auto source = blueprints::delay_line_memory_network<mockturtle::sequential<mockturtle::aig_network>>();
+
+    const fanout_substitution_params ps{};
+    const auto                       substituted = fanout_substitution<seq_tec>(source, ps);
+
+    CHECK(substituted.num_pis() == 2u);
+    CHECK(substituted.num_pos() == 1u);
+    CHECK(substituted.num_registers() == 1u);
+    CHECK(is_fanout_substituted(substituted, ps));
+
+    // inputs per cycle: (load, in); the register resets to 1, loads 0, holds through in = 1, loads 1, and holds
+    const mockturtle::stimulus_simulator stimulus{
+        {{false, false}, {true, false}, {false, true}, {true, true}, {false, false}}};
+
+    CHECK(mockturtle::simulate_sequential<bool>(substituted, 5, stimulus).outputs ==
+          mockturtle::simulate_sequential<bool>(source, 5, stimulus).outputs);
+}
+
+TEST_CASE("Fanout substitution requires a target type with registers", "[fanout-substitution]")
+{
+    const auto source = blueprints::delay_line_memory_network<mockturtle::sequential<mockturtle::aig_network>>();
+
+    CHECK_THROWS_AS(fanout_substitution<technology_network>(source), std::invalid_argument);
 }
