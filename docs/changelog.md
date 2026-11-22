@@ -40,6 +40,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     Gate mapping, network passes, design-rule checks, and layout writers report counted phases.
   - `synthesis::convert_network` converts sequential networks into sequential network types and keeps their
     registers. It throws `std::invalid_argument` when the target type cannot hold registers.
+  - `synthesis::open_registers` turns each register of a sequential network into a named pair of a primary input
+    and a primary output, so that physical design algorithms can place and route the network. The pairs identify the
+    feedback loops to close again in the layout.
   - `synthesis::fanout_substitution` keeps the registers of sequential networks and builds fanout trees for
     register outputs.
 

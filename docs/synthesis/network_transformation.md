@@ -454,6 +454,32 @@ virtual inputs; see its docstring below.
 
 ::::
 
+## Open Registers
+
+::::{tab-set}
+:sync-group: language
+
+:::{tab-item} C++
+:sync: cpp
+
+**Header:** `fiction/synthesis/open_registers.hpp`
+
+```{doxygenstruct} fiction::synthesis::opened_register
+:members:
+```
+
+```{doxygenstruct} fiction::synthesis::opened_network
+:members:
+```
+
+```{doxygenfunction} fiction::synthesis::open_registers
+
+```
+
+:::
+
+::::
+
 ## Truth Tables
 
 Construct a truth table from binary, hexadecimal, or Boolean expressions.
