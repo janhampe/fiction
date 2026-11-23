@@ -20,6 +20,7 @@ network that `planarization` returns, because the layout follows its rank order.
 :maxdepth: 1
 
 apply_gate_library
+close_registers
 color_routing
 determine_clocking
 exact

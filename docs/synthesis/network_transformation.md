@@ -454,6 +454,8 @@ virtual inputs; see its docstring below.
 
 ::::
 
+(open-registers)=
+
 ## Open Registers
 
 ::::{tab-set}

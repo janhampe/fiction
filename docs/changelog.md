@@ -43,6 +43,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - `synthesis::open_registers` turns each register of a sequential network into a named pair of a primary input
     and a primary output, so that physical design algorithms can place and route the network. The pairs identify the
     feedback loops to close again in the layout.
+  - `physical_design::close_registers` closes these loops in a row-clocked hexagonal layout with return wires around
+    the layout, each a multiple of the clock period long. It rejects layouts whose loops would differ in length.
   - `synthesis::fanout_substitution` keeps the registers of sequential networks and builds fanout trees for
     register outputs.
 
