@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -50,7 +51,8 @@ struct close_registers_params
      */
     uint32_t gap{1};
     /**
-     * Number of columns from one return wire to the next.
+     * Number of columns from one return wire to the next, not counting the two columns that each meander of the inner
+     * wire takes.
      */
     uint32_t spacing{3};
 };
@@ -176,31 +178,43 @@ struct return_lane
      * Highest row, i.e., the smallest y-coordinate, of the lane.
      */
     int32_t top{0};
+    /**
+     * Largest depth that each meander of the lane can take.
+     */
+    std::vector<int32_t> max_depths;
 };
 /**
  * Routes one return wire in a pointy-top hexagonal frame. The wire leaves the register input to the south-east until
- * it reaches `column`, turns around, rises along the column, turns around again, and enters the register output from
- * the north-east. Every step changes the row by one, so a loop through the wire is twice as long as the number of rows
- * it spans. The descent is extended until that length is a multiple of `num_clocks`.
+ * it reaches `column`, turns around, rises, turns around again, and enters the register output from the north-east.
+ * Every step changes the row by one.
+ *
+ * Without meanders, the wire rises along `column`, and the descent is extended until the loop length is a multiple of
+ * `num_clocks`. Each meander takes two more columns: the wire rises in one column, turns around below the wire that
+ * enters the register output, descends in the next column, and turns around again to rise in the column after that.
+ * A meander of depth `d` descends over `d + 1` tiles and adds `2 * d + 4` tiles to the loop. The meanders lie above the
+ * lower turn, so they leave the rows below the lane free for the lanes around it.
  *
  * @param frame Geometry to route in.
  * @param input Register input pin, in the bottom row of the placed logic.
  * @param output Register output pin, in the top row of the placed logic.
  * @param column Column at which the wire rises.
  * @param num_clocks Number of clock phases.
+ * @param depths Depth of each meander, at most the lane's `max_depths`, which do not depend on `depths`.
  * @return The return wire.
  * @throws std::logic_error If the wire does not fit into `frame`.
  */
 [[nodiscard]] inline return_lane route_return_lane(const layouts::hexagonal_layout&        frame,
                                                    const layouts::layout_base::coordinate& input,
                                                    const layouts::layout_base::coordinate& output, const int32_t column,
-                                                   const uint32_t num_clocks)
+                                                   const uint32_t num_clocks, const std::vector<int32_t>& depths)
 {
-    // the tiles from `start`, excluded, to the first tile at or beyond `column`, stepping with `step`
-    const auto walk_to_column = [column](auto current, const auto& step)
+    using coordinate = layouts::layout_base::coordinate;
+
+    // the tiles from `start`, excluded, to the first tile at or beyond `target`, stepping with `step`
+    const auto walk_to_column = [](auto current, const int32_t target, const auto& step)
     {
-        std::vector<layouts::layout_base::coordinate> tiles{};
-        while (tiles.empty() || current.x < column)
+        std::vector<coordinate> tiles{};
+        while (tiles.empty() || current.x < target)
         {
             current = neighbor(step(current));
             tiles.push_back(current);
@@ -208,36 +222,90 @@ struct return_lane
         return tiles;
     };
 
+    const auto meanders = static_cast<int32_t>(depths.size());
+
     // descent: south-east from the register input
-    auto descent = walk_to_column(input, [&frame](const auto& c) { return frame.south_east(c); });
-    // arrival, walked backwards: north-east from the register output
-    const auto arrival = walk_to_column(output, [&frame](const auto& c) { return frame.north_east(c); });
+    auto descent = walk_to_column(input, column, [&frame](const auto& c) { return frame.south_east(c); });
+    // the first rising column; each meander adds two more
+    const auto first = neighbor(frame.north_east(descent.back())).x;
+    // arrival, walked backwards: north-east from the register output to the last rising column
+    const auto arrival = walk_to_column(output, meanders == 0 ? column : first + (2 * meanders),
+                                        [&frame](const auto& c) { return frame.north_east(c); });
 
-    // the loop is 2 * (bottom - top) phases long
-    while ((2 * (descent.back().y - arrival.back().y)) % static_cast<int32_t>(num_clocks) != 0)
+    if (meanders == 0)
     {
-        descent.push_back(neighbor(frame.south_east(descent.back())));
+        // the loop is 2 * (bottom - top) phases long
+        while ((2 * (descent.back().y - arrival.back().y)) % static_cast<int32_t>(num_clocks) != 0)
+        {
+            descent.push_back(neighbor(frame.south_east(descent.back())));
+        }
     }
 
-    // ascent: from the north-east of the lower turn to the south-east of the upper turn, stepping towards the column
-    // of the latter
+    return_lane lane{.tiles = descent, .bottom = descent.back().y, .top = arrival.back().y, .max_depths = {}};
+
+    // each meander turns around one row below the arrival in the two columns of its upper turn, and descends at most
+    // to the row above the lower turn
+    std::vector<int32_t> tops{};
+    for (auto i = 0; i < meanders; ++i)
+    {
+        const auto x   = first + (2 * i);
+        auto       low = std::numeric_limits<int32_t>::min();
+        for (const auto& t : arrival)
+        {
+            if (t.x == x || t.x == x + 1)
+            {
+                low = std::max(low, t.y);
+            }
+        }
+        tops.push_back(low + 1);
+        lane.max_depths.push_back(lane.bottom - 1 - tops.back());
+
+        if (lane.max_depths.back() < 0)
+        {
+            throw std::logic_error("a return wire has no room for a meander");
+        }
+    }
+
+    auto       current = descent.back();
+    const auto step    = [&lane, &current](const std::optional<coordinate>& c)
+    {
+        current = neighbor(c);
+        lane.tiles.push_back(current);
+    };
+    // steps up or down until `row`, choosing the neighbor whose x-coordinate is closer to `x`
+    const auto rise_or_fall = [&frame, &current, &step](const int32_t row, const int32_t x)
+    {
+        while (current.y != row)
+        {
+            const auto up = current.y > row;
+            const auto e  = neighbor(up ? frame.north_east(current) : frame.south_east(current));
+            const auto w  = neighbor(up ? frame.north_west(current) : frame.south_west(current));
+            step(std::abs(e.x - x) <= std::abs(w.x - x) ? e : w);
+        }
+    };
+
+    // lower turn
+    step(frame.north_east(current));
+    for (auto i = 0; i < meanders; ++i)
+    {
+        const auto x = first + (2 * i);
+
+        rise_or_fall(tops[static_cast<std::size_t>(i)], x);
+        step(frame.north_east(current));
+        step(frame.south_east(current));
+        rise_or_fall(tops[static_cast<std::size_t>(i)] + depths[static_cast<std::size_t>(i)], x + 1);
+        step(frame.south_east(current));
+        step(frame.north_east(current));
+    }
+
+    // last rise: to the south-east of the upper turn
     const auto end = neighbor(frame.south_east(arrival.back()));
-
-    std::vector<layouts::layout_base::coordinate> ascent{neighbor(frame.north_east(descent.back()))};
-    while (ascent.back().y > end.y)
-    {
-        const auto ne = neighbor(frame.north_east(ascent.back()));
-        const auto nw = neighbor(frame.north_west(ascent.back()));
-        ascent.push_back(std::abs(ne.x - end.x) <= std::abs(nw.x - end.x) ? ne : nw);
-    }
-    if (ascent.back() != end)
+    rise_or_fall(end.y, end.x);
+    if (current != end)
     {
         throw std::logic_error("a return wire cannot reach its upper turn");
     }
 
-    return_lane lane{.tiles = {}, .bottom = descent.back().y, .top = arrival.back().y};
-    lane.tiles.insert(lane.tiles.end(), descent.cbegin(), descent.cend());
-    lane.tiles.insert(lane.tiles.end(), ascent.cbegin(), ascent.cend());
     lane.tiles.insert(lane.tiles.end(), arrival.crbegin(), arrival.crend());
 
     return lane;
@@ -269,9 +337,11 @@ struct return_lane
  * `loop_length / num_clocks()` values at once. The layout is enlarged as needed and its contents are moved down by a
  * multiple of the clocking scheme's period.
  *
- * All loops must have the same length, so that the register values of one clock cycle arrive together. Nested return
- * wires are longer the further out they run, so layouts with more than one register are not supported yet unless
- * their loops happen to be equally long.
+ * All loops have the same length, so that the register values of one clock cycle arrive together. Nested return wires
+ * are longer the further out they run, so the inner ones get meanders: each meander descends next to the rising part of
+ * the wire and rises again, which takes two more columns. The meanders move the outer wires outwards, which makes those
+ * longer too, so `close_registers` adds meanders until every loop can reach the length of the longest one, rounded up
+ * to a multiple of the number of clock phases.
  *
  * @param lyt Row-clocked hexagonal layout with pointy-top tiles, e.g., from `hexagonalization` with extended input and
  * output pins. Every register output pin must lie in the top row and every register input pin in the bottom row.
@@ -279,8 +349,9 @@ struct return_lane
  * @param ps Parameters.
  * @return The layout with closed loops and one entry per register.
  * @throws std::invalid_argument If the layout is not row-clocked with pointy-top tiles, a register pin is missing or
- * not in its outer row, the return wires would cross, or the loops would differ in length.
- * @throws std::logic_error If a return wire collides with another object, which the construction rules out.
+ * not in its outer row, or the return wires would cross.
+ * @throws std::logic_error If a return wire collides with another object or misses its length, which the construction
+ * rules out.
  */
 [[nodiscard]] inline closed_layout close_registers(const layouts::hexagonal_gate_layout&          lyt,
                                                    const std::vector<synthesis::opened_register>& registers,
@@ -346,34 +417,106 @@ struct return_lane
         }
     }
 
-    // route in a frame that is large enough in every direction; rows move by multiples of the period, which keeps the
-    // row clocking and the offset of the shifted rows
-    const int32_t period    = phases % 2 == 0 ? phases : 2 * phases;
-    const auto    outermost = width + static_cast<int32_t>(ps.gap + (ps.spacing * (registers.size() - 1)));
-    const auto    margin    = (((2 * (outermost + period + 2)) / period) + 1) * period;
-
-    const layouts::hexagonal_layout frame{lyt.get_arrangement(), {outermost + period + 4, height + (2 * margin), 1}};
-
-    std::vector<detail::return_lane> lanes(registers.size());
-    for (std::size_t k = 0; k < order.size(); ++k)
-    {
-        const auto& p   = pins[order[k]];
-        lanes[order[k]] = detail::route_return_lane(frame, {p.input_tile.x, p.input_tile.y + margin},
-                                                    {p.output_tile.x, p.output_tile.y + margin},
-                                                    width + static_cast<int32_t>(ps.gap + (ps.spacing * k)), phases);
-    }
+    const int32_t period = phases % 2 == 0 ? phases : 2 * phases;
 
     const auto loop_length = [height](const detail::return_lane& lane)
     { return static_cast<uint32_t>(height + static_cast<int32_t>(lane.tiles.size())); };
 
-    for (std::size_t i = 1; i < lanes.size(); ++i)
+    // the number of meanders per lane, and the depth of each; meanders widen a lane and move the lanes around it
+    // outwards, which makes those longer, so the meanders are added until every lane can reach the longest loop
+    std::vector<std::vector<int32_t>> depths(registers.size());
+    std::vector<detail::return_lane>  lanes(registers.size());
+    int32_t                           margin = 0;
+
+    const auto route = [&]
     {
-        if (loop_length(lanes[i]) != loop_length(lanes[0]))
+        // the rising column of each lane, from the inside out; each meander widens its lane by two columns
+        std::vector<int32_t> columns(order.size());
+        auto                 column = width + static_cast<int32_t>(ps.gap);
+        for (const auto i : order)
         {
-            throw std::invalid_argument(
-                fmt::format("the loops of registers '{}' and '{}' would differ in length ({} and {} phases), which is "
-                            "not supported yet",
-                            registers[0].pi_name, registers[i].pi_name, loop_length(lanes[0]), loop_length(lanes[i])));
+            columns[i] = column;
+            column += static_cast<int32_t>(ps.spacing + (2 * depths[i].size()));
+        }
+        const auto outermost = columns[order.back()] + static_cast<int32_t>(2 * depths[order.back()].size());
+
+        // a frame that is large enough in every direction; rows move by multiples of the period, which keeps the row
+        // clocking and the offset of the shifted rows
+        margin = (((2 * (outermost + period + 2)) / period) + 1) * period;
+        const layouts::hexagonal_layout frame{lyt.get_arrangement(),
+                                              {outermost + period + 4, height + (2 * margin), 1}};
+
+        for (std::size_t i = 0; i < pins.size(); ++i)
+        {
+            const auto& p = pins[i];
+            lanes[i] =
+                detail::route_return_lane(frame, {p.input_tile.x, p.input_tile.y + margin},
+                                          {p.output_tile.x, p.output_tile.y + margin}, columns[i], phases, depths[i]);
+        }
+    };
+
+    // each meander adds at least one depth unit; the limit only guards against a geometry that cannot converge
+    constexpr uint32_t max_rounds = 1000;
+
+    uint32_t target = 0;
+    for (uint32_t round = 0;; ++round)
+    {
+        if (round == max_rounds)
+        {
+            throw std::logic_error("the loops cannot be padded to equal lengths");
+        }
+
+        for (auto& d : depths)
+        {
+            std::ranges::fill(d, 0);
+        }
+        route();
+
+        // every loop length is even, and the target is a multiple of the number of clock phases
+        target = 0;
+        for (const auto& lane : lanes)
+        {
+            target = std::max(target, loop_length(lane));
+        }
+        target = ((target + static_cast<uint32_t>(period) - 1) / static_cast<uint32_t>(period)) *
+                 static_cast<uint32_t>(period);
+
+        bool done = true;
+        for (std::size_t i = 0; i < lanes.size(); ++i)
+        {
+            const auto reach =
+                loop_length(lanes[i]) +
+                (2 * static_cast<uint32_t>(std::reduce(lanes[i].max_depths.cbegin(), lanes[i].max_depths.cend(), 0)));
+            if (reach < target)
+            {
+                depths[i].push_back(0);
+                done = false;
+            }
+        }
+        if (done)
+        {
+            break;
+        }
+    }
+
+    // fill the meanders in order, each up to its largest depth
+    for (std::size_t i = 0; i < lanes.size(); ++i)
+    {
+        auto missing = static_cast<int32_t>((target - loop_length(lanes[i])) / 2);
+        for (std::size_t m = 0; m < depths[i].size(); ++m)
+        {
+            depths[i][m] = std::min(missing, lanes[i].max_depths[m]);
+            missing -= depths[i][m];
+        }
+    }
+    route();
+
+    for (std::size_t i = 0; i < lanes.size(); ++i)
+    {
+        if (loop_length(lanes[i]) != target)
+        {
+            throw std::logic_error(fmt::format("the loop of register '{}' is {} instead of {} phases long",
+                                               registers[i].pi_name, loop_length(lanes[i]), target));
         }
     }
 

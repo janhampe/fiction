@@ -13,7 +13,9 @@ northwards and turns with both ports on the same side.
 The input layout is row-clocked with pointy-top tiles and has all register pins in its outer rows, as
 `hexagonalization` produces with extended input and output pins. All loops must have the same length so that the
 register values of one clock cycle arrive together. Nested return wires are longer the further out they run, so
-`close_registers` rejects layouts whose loops would differ in length.
+`close_registers` pads the inner ones with meanders: the wire descends again next to its rising part and rises once
+more, which takes two columns per meander. The loops then share the length of the longest one, rounded up to a multiple
+of the number of clock phases.
 
 ::::{tab-set}
 :sync-group: language

@@ -17,8 +17,6 @@
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
-#include <catch2/matchers/catch_matchers.hpp>
-#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "utils/blueprints/network_blueprints.hpp"
 #include "utils/clocked_simulation.hpp"
@@ -34,8 +32,10 @@
 #include <fiction/types.hpp>
 #include <fiction/verification/design_rule_violations.hpp>
 
+#include <fmt/format.h>
 #include <mockturtle/algorithms/simulation_sequential.hpp>
 #include <mockturtle/networks/sequential.hpp>
+#include <mockturtle/traits.hpp>
 #include <mockturtle/views/names_view.hpp>
 
 #include <cstddef>
@@ -80,6 +80,135 @@ uint64_t drvs(const hexagonal_gate_layout& lyt)
     return st.drvs;
 }
 
+// a shift register a -> r0 -> ... -> r<stages - 1> -> out, whose return wires nest
+mockturtle::names_view<mockturtle::sequential<technology_network>> shift_register(const uint32_t stages)
+{
+    mockturtle::names_view<mockturtle::sequential<technology_network>> ntk{};
+
+    const auto a = ntk.create_pi("a");
+
+    std::vector<mockturtle::signal<technology_network>> outputs{};
+    for (auto i = 0u; i < stages; ++i)
+    {
+        outputs.push_back(ntk.create_ro());
+        ntk.set_name(outputs.back(), fmt::format("r{}", i));
+    }
+    ntk.create_po(outputs.back(), "out");
+
+    ntk.create_ri(a);
+    for (auto i = 1u; i < stages; ++i)
+    {
+        ntk.create_ri(outputs[i - 1]);
+    }
+
+    return ntk;
+}
+
+// walking back from each register output through its return wire reaches the register input
+void check_return_wires(const closed_layout& closed)
+{
+    const auto& lyt = closed.layout;
+
+    for (const auto& r : closed.registers)
+    {
+        CAPTURE(r.name);
+        CHECK(r.loop_length % lyt.num_clocks() == 0u);
+
+        const auto output = lyt.find_object(r.output_tile);
+        REQUIRE(output.has_value());
+        auto current = *output;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
+        for (const auto& t : std::views::reverse(r.return_wire))
+        {
+            const auto src = lyt.source({.object = current, .index = 0});
+            REQUIRE(src.has_value());
+            current = *src;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
+            CHECK(lyt.get_tile(current) == t);
+            CHECK(lyt.is_wire(current));
+        }
+        const auto src = lyt.source({.object = current, .index = 0});
+        REQUIRE(src.has_value());
+        const auto input = *src;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
+        CHECK(lyt.get_tile(input) == r.input_tile);
+    }
+}
+
+// the layout computes the sequential function of `source`; all loops hold the same number of values, so the layout
+// runs that many independent streams, each starting from the reset values, and wave w belongs to stream w % values,
+// cycle w / values
+template <typename Ntk>
+void check_sequential_function(const Ntk& source, const closed_layout& closed)
+{
+    const auto& lyt = closed.layout;
+
+    REQUIRE(!closed.registers.empty());
+    const auto values = closed.registers[0].loop_length / lyt.num_clocks();
+
+    std::vector<test::loop_entry> loops{};
+    for (const auto& r : closed.registers)
+    {
+        REQUIRE(r.loop_length == closed.registers[0].loop_length);
+
+        const auto entry = lyt.find_object(r.output_tile);
+        REQUIRE(entry.has_value());
+        loops.push_back({
+            .object = *entry,  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
+            .init   = r.info.init == mockturtle::register_init::one,
+            .values = static_cast<uint32_t>(values),
+        });
+    }
+
+    // the layout's primary inputs in the order of the network's
+    std::vector<uint32_t> network_index(lyt.num_pis());
+    for (auto i = 0u; i < lyt.num_pis(); ++i)
+    {
+        const auto name = lyt.get_name(lyt.pi_at(i));
+        source.foreach_pi(
+            [&source, &network_index, &name, i](const auto& pi, const auto j)
+            {
+                if (source.get_name(source.make_signal(pi)) == name)
+                {
+                    network_index[i] = j;
+                }
+            });
+    }
+
+    constexpr uint32_t cycles = 6;
+    // NOLINTNEXTLINE(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed): reproducible stimulus.
+    std::mt19937 rng{42};
+
+    std::vector<std::vector<bool>> waves(static_cast<std::size_t>(values) * cycles, std::vector<bool>(lyt.num_pis()));
+    for (auto& wave : waves)
+    {
+        for (auto&& bit : wave)
+        {
+            bit = (rng() & 1u) != 0u;
+        }
+    }
+
+    const auto simulated = test::simulate_clocked(lyt, waves, loops);
+    CHECK(simulated.desynchronized == 0u);
+
+    for (auto stream = 0u; stream < values; ++stream)
+    {
+        std::vector<std::vector<bool>> stimulus(cycles, std::vector<bool>(source.num_pis()));
+        for (auto c = 0u; c < cycles; ++c)
+        {
+            for (auto i = 0u; i < lyt.num_pis(); ++i)
+            {
+                stimulus[c][network_index[i]] = waves[(c * values) + stream][i];
+            }
+        }
+
+        const auto expected =
+            mockturtle::simulate_sequential<bool>(source, cycles, mockturtle::stimulus_simulator{stimulus}).outputs;
+
+        for (auto c = 0u; c < cycles; ++c)
+        {
+            CHECK(simulated.outputs[(c * values) + stream] == expected[c]);
+        }
+    }
+}
+
 }  // namespace
 
 TEST_CASE("Closing registers routes a return wire for each register", "[close-registers]")
@@ -116,28 +245,9 @@ TEST_CASE("Closing registers routes a return wire for each register", "[close-re
     SECTION("the return wire closes the loop")
     {
         REQUIRE(closed.registers.size() == 1u);
-        const auto& r = closed.registers[0];
-
-        CHECK(r.name == registers[0].pi_name);
-        CHECK(r.info.init == mockturtle::register_init::one);
-        CHECK(r.loop_length % lyt.num_clocks() == 0u);
-
-        // walking back from the register output through the return wire reaches the register input
-        const auto output = lyt.find_object(r.output_tile);
-        REQUIRE(output.has_value());
-        auto current = *output;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
-        for (const auto& t : std::views::reverse(r.return_wire))
-        {
-            const auto src = lyt.source({.object = current, .index = 0});
-            REQUIRE(src.has_value());
-            current = *src;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
-            CHECK(lyt.get_tile(current) == t);
-            CHECK(lyt.is_wire(current));
-        }
-        const auto src = lyt.source({.object = current, .index = 0});
-        REQUIRE(src.has_value());
-        const auto input = *src;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
-        CHECK(lyt.get_tile(input) == r.input_tile);
+        CHECK(closed.registers[0].name == registers[0].pi_name);
+        CHECK(closed.registers[0].info.init == mockturtle::register_init::one);
+        check_return_wires(closed);
     }
     SECTION("all connections are adjacent and clocked")
     {
@@ -145,72 +255,40 @@ TEST_CASE("Closing registers routes a return wire for each register", "[close-re
     }
     SECTION("the layout computes the sequential function")
     {
-        REQUIRE(closed.registers.size() == 1u);
-        const auto& r      = closed.registers[0];
-        const auto  values = r.loop_length / lyt.num_clocks();
-
-        const auto entry = lyt.find_object(r.output_tile);
-        REQUIRE(entry.has_value());
-
-        // the layout's primary inputs in the order of the network's
-        std::vector<uint32_t> network_index(lyt.num_pis());
-        for (auto i = 0u; i < lyt.num_pis(); ++i)
-        {
-            const auto name = lyt.get_name(lyt.pi_at(i));
-            source.foreach_pi(
-                [&source, &network_index, &name, i](const auto& pi, const auto j)
-                {
-                    if (source.get_name(source.make_signal(pi)) == name)
-                    {
-                        network_index[i] = j;
-                    }
-                });
-        }
-
-        // the loop holds several values at once, so the layout runs `values` independent streams, each starting from
-        // the reset value; wave w belongs to stream w % values, cycle w / values
-        constexpr uint32_t cycles = 6;
-        // NOLINTNEXTLINE(cert-msc32-c,cert-msc51-cpp,bugprone-random-generator-seed): reproducible stimulus.
-        std::mt19937 rng{42};
-
-        std::vector<std::vector<bool>> waves(static_cast<std::size_t>(values) * cycles,
-                                             std::vector<bool>(lyt.num_pis()));
-        for (auto& wave : waves)
-        {
-            for (auto&& bit : wave)
-            {
-                bit = (rng() & 1u) != 0u;
-            }
-        }
-
-        const test::loop_entry loop{
-            .object = *entry,  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
-            .init   = r.info.init == mockturtle::register_init::one,
-            .values = static_cast<uint32_t>(values),
-        };
-        const auto simulated = test::simulate_clocked(lyt, waves, {loop});
-        CHECK(simulated.desynchronized == 0u);
-
-        for (auto stream = 0u; stream < values; ++stream)
-        {
-            std::vector<std::vector<bool>> stimulus(cycles, std::vector<bool>(source.num_pis()));
-            for (auto c = 0u; c < cycles; ++c)
-            {
-                for (auto i = 0u; i < lyt.num_pis(); ++i)
-                {
-                    stimulus[c][network_index[i]] = waves[(c * values) + stream][i];
-                }
-            }
-
-            const auto expected =
-                mockturtle::simulate_sequential<bool>(source, cycles, mockturtle::stimulus_simulator{stimulus}).outputs;
-
-            for (auto c = 0u; c < cycles; ++c)
-            {
-                CHECK(simulated.outputs[(c * values) + stream] == expected[c]);
-            }
-        }
+        check_sequential_function(source, closed);
     }
+}
+
+TEST_CASE("Closing registers pads nested return wires to equal loop lengths", "[close-registers]")
+{
+    // the return wires of a shift register nest, so the inner ones need meanders
+    const auto stages = GENERATE(2u, 3u);
+    const auto source = shift_register(stages);
+
+    auto [open, registers] = open_layout(source);
+    REQUIRE(registers.size() == stages);
+
+    const auto phases = GENERATE(clocking::num_clks::FOUR, clocking::num_clks::THREE);
+    open.replace_clocking_scheme(clocking::row(phases));
+
+    close_registers_params ps{};
+    ps.gap = GENERATE(0u, 1u, 2u, 3u);
+    CAPTURE(stages, ps.gap, static_cast<int>(phases));
+
+    const auto  closed = close_registers(open, registers, ps);
+    const auto& lyt    = closed.layout;
+
+    REQUIRE(closed.registers.size() == stages);
+    for (const auto& r : closed.registers)
+    {
+        CHECK(r.loop_length == closed.registers[0].loop_length);
+    }
+
+    CHECK(lyt.num_pis() == 1u);
+    CHECK(lyt.num_pos() == 1u);
+    check_return_wires(closed);
+    CHECK(drvs(lyt) == 0u);
+    check_sequential_function(source, closed);
 }
 
 TEST_CASE("Closing registers without registers copies the layout", "[close-registers]")
@@ -238,26 +316,6 @@ TEST_CASE("Closing registers rejects unsuitable layouts", "[close-registers]")
     {
         registers[0].po_name = "missing";
         CHECK_THROWS_AS(close_registers(open, registers), std::invalid_argument);
-    }
-    SECTION("nested return wires differ in length")
-    {
-        // a two-stage shift register: both loops nest, so the outer one is longer
-        mockturtle::names_view<mockturtle::sequential<technology_network>> shift{};
-
-        const auto a  = shift.create_pi("a");
-        const auto r0 = shift.create_ro();
-        shift.set_name(r0, "r0");
-        const auto r1 = shift.create_ro();
-        shift.set_name(r1, "r1");
-        shift.create_po(r1, "out");
-        shift.create_ri(a);
-        shift.create_ri(r0);
-
-        const auto [shift_layout, shift_registers] = open_layout(shift);
-        REQUIRE(shift_registers.size() == 2u);
-
-        CHECK_THROWS_WITH(close_registers(shift_layout, shift_registers),
-                          Catch::Matchers::ContainsSubstring("differ in length"));
     }
     SECTION("the layout is not row-clocked")
     {
