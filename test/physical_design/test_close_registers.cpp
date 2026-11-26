@@ -124,6 +124,61 @@ mockturtle::names_view<mockturtle::sequential<technology_network>> shift_registe
     return ntk;
 }
 
+// a word of delay-line cells: q<i>' = load ? in<i> : q<i>, out<i> = q<i>
+mockturtle::names_view<mockturtle::sequential<technology_network>> delay_line_word(const uint32_t bits)
+{
+    mockturtle::names_view<mockturtle::sequential<technology_network>> ntk{};
+
+    const auto                                          load = ntk.create_pi("load");
+    std::vector<mockturtle::signal<technology_network>> inputs{};
+    inputs.reserve(bits);
+    for (auto i = 0u; i < bits; ++i)
+    {
+        inputs.push_back(ntk.create_pi(fmt::format("in{}", i)));
+    }
+
+    std::vector<mockturtle::signal<technology_network>> outputs{};
+    for (auto i = 0u; i < bits; ++i)
+    {
+        outputs.push_back(ntk.create_ro());
+        ntk.set_name(outputs.back(), fmt::format("q{}", i));
+    }
+    for (auto i = 0u; i < bits; ++i)
+    {
+        ntk.create_po(outputs[i], fmt::format("out{}", i));
+    }
+
+    for (auto i = 0u; i < bits; ++i)
+    {
+        ntk.create_ri(ntk.create_or(ntk.create_and(load, inputs[i]), ntk.create_and(ntk.create_not(load), outputs[i])));
+    }
+
+    return ntk;
+}
+
+// adds `columns` empty columns on the left of the layout
+void move_right(hexagonal_gate_layout& lyt, const int32_t columns)
+{
+    lyt.resize({static_cast<int32_t>(lyt.width()) + columns, static_cast<int32_t>(lyt.height()),
+                static_cast<int32_t>(lyt.layers())});
+
+    // starting at the rightmost column leaves every target free; ground tiles move before the crossings above them
+    std::vector<layout_object_id> objects{};
+    lyt.foreach_object([&objects](const auto& id) { objects.push_back(id); });
+    std::ranges::sort(objects,
+                      [&lyt](const auto& a, const auto& b)
+                      {
+                          const auto ta = lyt.get_tile(a);
+                          const auto tb = lyt.get_tile(b);
+                          return ta.x != tb.x ? ta.x > tb.x : ta.z < tb.z;
+                      });
+    for (const auto& id : objects)
+    {
+        const auto t = lyt.get_tile(id);
+        lyt.move_object(id, {t.x + columns, t.y, t.z});
+    }
+}
+
 // walking back from each register output through its return wire reaches the register input
 void check_return_wires(const closed_layout& closed)
 {
@@ -344,6 +399,34 @@ TEST_CASE("Closing registers routes the return wire around the side nearer to th
     check_return_wires(closed);
     CHECK(drvs(lyt) == 0u);
     check_sequential_function(source, closed);
+}
+
+TEST_CASE("Closing registers finds the split with the shortest loops", "[close-registers]")
+{
+    // the expected loop lengths and areas are those of the best split among all of them; in the shift registers, the
+    // best split has fewer return wires on the left than the split at which the search starts, in the moved word more,
+    // and two splits of the 5-stage shift register and of the moved word give equally short loops
+    using sequential_network = mockturtle::names_view<mockturtle::sequential<technology_network>>;
+    const auto [name, source, columns, area, loop_length] =
+        GENERATE(table<std::string, sequential_network, int32_t, uint64_t, uint32_t>({
+            {"5-stage shift register", shift_register(5), 0, 25 * 67, 120},
+            {"9-stage shift register", shift_register(9), 0, 49 * 131, 232},
+            {"16-stage shift register", shift_register(16), 0, 86 * 239, 400},
+            {"7-bit word moved right", delay_line_word(7), 14, 64 * 225, 428},
+        }));
+    CAPTURE(name);
+
+    auto [open, registers] = open_layout(source);
+    move_right(open, columns);
+    const auto closed = close_registers(open, registers);
+
+    CHECK(closed.layout.area() == area);
+    for (const auto& r : closed.registers)
+    {
+        CHECK(r.loop_length == loop_length);
+    }
+    check_return_wires(closed);
+    CHECK(drvs(closed.layout) == 0u);
 }
 
 TEST_CASE("Closing registers without registers copies the layout", "[close-registers]")

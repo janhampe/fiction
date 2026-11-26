@@ -6,8 +6,9 @@
 sequential layout. For every register, it replaces the register's primary input and primary output pins with wires and
 connects them by a return wire around the outside of the layout. The return wire leaves the bottom row, rises beside the
 layout, and enters the top row, with its own clock numbers wherever the row clocking does not fit. Each return wire
-runs around the left or the right side: `close_registers` splits the registers by the position of their pins and takes
-the split with the shortest loops. Every loop is a multiple of the number of clock phases long, so a loop of `n` phases
+runs around the left or the right side: `close_registers` splits the registers by the position of their pins and
+searches for the split with the shortest loops. The search moves the split until the loops get longer, so it finds the
+shortest loops if they fall and then rise across the splits. Every loop is a multiple of the number of clock phases long, so a loop of `n` phases
 holds `n / 4` values at once with four phases. The return wires need tiles that the Bestagon gate library does not
 provide: wires that carry signals northwards and turns with both ports on the same side.
 

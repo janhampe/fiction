@@ -331,12 +331,14 @@ struct return_lane
  *
  * A return wire leaves the bottom row diagonally towards its side of the layout, rises beside the layout, and enters
  * the top row diagonally from the same side. The return wires of the registers whose pins lie furthest left run around
- * the left side, the others around the right side; `close_registers` tries every such split and takes the one with the
- * shortest loops, and among those the smallest layout. The return wires therefore need tiles whose ports differ from
- * those of the Bestagon library: wires that carry signals northwards, and turns with both ports on the same side. Every
- * tile of a return wire whose clock number does not follow from the row clocking gets an individual clock number, so
- * that each tile is clocked one phase after its predecessor. Every loop's length is a multiple of the number of clock
- * phases, so a loop holds `loop_length / num_clocks()` values at once. The layout is enlarged as needed, and its
+ * the left side, the others around the right side. `close_registers` searches these splits for the one with the
+ * shortest loops, and among those the smallest layout: the search starts at the split whose left side has the longer
+ * loops before the meanders and moves the split in each direction until the loops get longer. The search therefore
+ * finds the shortest loops if they fall and then rise across the splits. The return wires need tiles whose ports differ
+ * from those of the Bestagon library: wires that carry signals northwards, and turns with both ports on the same side.
+ * Every tile of a return wire whose clock number does not follow from the row clocking gets an individual clock number,
+ * so that each tile is clocked one phase after its predecessor. Every loop's length is a multiple of the number of
+ * clock phases, so a loop holds `loop_length / num_clocks()` values at once. The layout is enlarged as needed, and its
  * contents are moved to the right and down by a multiple of the clocking scheme's period.
  *
  * All loops have the same length, so that the register values of one clock cycle arrive together. Nested return wires
@@ -447,12 +449,32 @@ struct return_lane
          * Rows above the layout in the routing frame.
          */
         int32_t margin{0};
+        /**
+         * Longest loop on the left and on the right side before the meanders, or 0 for an empty side.
+         */
+        uint32_t longest_left{0};
+        uint32_t longest_right{0};
+        /**
+         * Whether the loops are padded to `target`; otherwise, `lanes` holds the return wires without meanders.
+         */
+        bool padded{false};
     };
 
+    // the multiple of the period that is at least `length`
+    const auto round_up = [period](const uint32_t length)
+    {
+        return ((length + static_cast<uint32_t>(period) - 1) / static_cast<uint32_t>(period)) *
+               static_cast<uint32_t>(period);
+    };
+
+    // meanders only lengthen loops, so the longest loop before the meanders, rounded up, bounds the common length
+    const auto bound = [&round_up](const routing& r) { return round_up(std::max(r.longest_left, r.longest_right)); };
+
     // routes the return wires of the `k` registers with the leftmost inputs around the left side and the others around
-    // the right side; the left side is routed in a mirrored frame, which is the same hexagonal grid after a shift by
-    // one row, so that `route_return_lane` only ever routes to the right
-    const auto split = [&](const std::size_t k)
+    // the right side, and pads the loops to a common length unless its bound exceeds `limit`; the left side is routed
+    // in a mirrored frame, which is the same hexagonal grid after a shift by one row, so that `route_return_lane` only
+    // ever routes to the right
+    const auto split = [&](const std::size_t k, const uint32_t limit)
     {
         // the lanes of each side from the inside out
         const std::vector<std::size_t> left(by_input.cbegin(), by_input.cbegin() + static_cast<std::ptrdiff_t>(k));
@@ -518,6 +540,17 @@ struct return_lane
         // meanders widen a lane and move the lanes around it outwards, which makes those longer, so the meanders are
         // added until every lane can reach the longest loop; each meander adds at least one depth unit, and the limit
         // only guards against a geometry that cannot converge
+        route();
+        for (std::size_t i = 0; i < r.lanes.size(); ++i)
+        {
+            auto& longest = mirrored[i] ? r.longest_left : r.longest_right;
+            longest       = std::max(longest, loop_length(r.lanes[i]));
+        }
+        if (bound(r) > limit)
+        {
+            return r;
+        }
+
         constexpr uint32_t max_rounds = 1000;
         for (uint32_t round = 0;; ++round)
         {
@@ -526,11 +559,15 @@ struct return_lane
                 throw std::logic_error("the loops cannot be padded to equal lengths");
             }
 
-            for (auto& d : depths)
+            // the first round uses the return wires without meanders
+            if (round > 0)
             {
-                std::ranges::fill(d, 0);
+                for (auto& d : depths)
+                {
+                    std::ranges::fill(d, 0);
+                }
+                route();
             }
-            route();
 
             // every loop length is even, and the target is a multiple of the number of clock phases
             r.target = 0;
@@ -538,8 +575,7 @@ struct return_lane
             {
                 r.target = std::max(r.target, loop_length(lane));
             }
-            r.target = ((r.target + static_cast<uint32_t>(period) - 1) / static_cast<uint32_t>(period)) *
-                       static_cast<uint32_t>(period);
+            r.target = round_up(r.target);
 
             bool done = true;
             for (std::size_t i = 0; i < r.lanes.size(); ++i)
@@ -580,6 +616,7 @@ struct return_lane
             }
         }
 
+        r.padded = true;
         return r;
     };
 
@@ -615,19 +652,54 @@ struct return_lane
         return e;
     };
 
-    // the split with the shortest loops, and among those the smallest area
-    auto best        = split(0);
-    auto best_extent = measure(best);
-    for (std::size_t k = 1; k <= registers.size(); ++k)
+    // the search starts at the first split whose left side has the longer loops before the meanders: moving one more
+    // register to the left adds an outer left lane and removes the outer right lane without moving the other lanes, so
+    // the longest left loop before the meanders grows with `k` and the longest right one shrinks
+    std::size_t first = 0;
+    std::size_t last  = registers.size();
+    while (first < last)
     {
-        auto       candidate = split(k);
-        const auto e         = measure(candidate);
-        if (candidate.target < best.target || (candidate.target == best.target && e.area() < best_extent.area()))
+        const auto k = first + ((last - first) / 2);
+        const auto r = split(k, 0);
+        if (r.longest_left >= r.longest_right)
+        {
+            last = k;
+        }
+        else
+        {
+            first = k + 1;
+        }
+    }
+
+    std::size_t best_k      = first;
+    auto        best        = split(best_k, std::numeric_limits<uint32_t>::max());
+    auto        best_extent = measure(best);
+    // tries the split `k` and returns false if its loops are longer than the shortest ones so far, where the walk away
+    // from the first split stops; the bound falls and then rises across the splits, and so did the loops with meanders
+    // in every layout measured, but that is not proven: if a layout breaks it, trying every split costs one padded
+    // routing per register
+    const auto try_split = [&](const std::size_t k)
+    {
+        auto candidate = split(k, best.target);
+        if (!candidate.padded || candidate.target > best.target)
+        {
+            return false;
+        }
+        const auto e = measure(candidate);
+        if (candidate.target < best.target ||
+            (candidate.target == best.target &&
+             (e.area() < best_extent.area() || (e.area() == best_extent.area() && k < best_k))))
         {
             best        = std::move(candidate);
             best_extent = e;
+            best_k      = k;
         }
-    }
+        return true;
+    };
+    for (auto k = first; k > 0 && try_split(k - 1); --k)
+    {}
+    for (auto k = first + 1; k <= registers.size() && try_split(k); ++k)
+    {}
 
     auto&      lanes   = best.lanes;
     const auto shift_x = -best_extent.left;
