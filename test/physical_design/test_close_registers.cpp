@@ -26,6 +26,7 @@
 #include <fiction/layouts/gate_layout.hpp>
 #include <fiction/networks/technology_network.hpp>
 #include <fiction/physical_design/close_registers.hpp>
+#include <fiction/physical_design/graph_oriented_layout_design.hpp>
 #include <fiction/physical_design/hexagonalization.hpp>
 #include <fiction/physical_design/orthogonal.hpp>
 #include <fiction/synthesis/open_registers.hpp>
@@ -38,6 +39,7 @@
 #include <mockturtle/traits.hpp>
 #include <mockturtle/views/names_view.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <random>
@@ -56,15 +58,33 @@ using namespace fiction::physical_design;
 namespace
 {
 
+// the placement and routing algorithm of `open_layout`
+enum class placer : std::uint8_t
+{
+    ORTHOGONAL,
+    GOLD,
+};
+
 // the flow up to the hexagonal layout: open the loops, place and route, and move all pins to the outer rows
 template <typename Ntk>
-std::pair<hexagonal_gate_layout, std::vector<synthesis::opened_register>> open_layout(const Ntk& ntk)
+std::pair<hexagonal_gate_layout, std::vector<synthesis::opened_register>>
+open_layout(const Ntk& ntk, const placer algorithm = placer::ORTHOGONAL)
 {
     const auto opened = synthesis::open_registers<named_technology_network>(ntk);
 
     hexagonalization_params ps{};
     ps.input_pin_extension  = hexagonalization_params::io_pin_extension_mode::EXTEND;
     ps.output_pin_extension = hexagonalization_params::io_pin_extension_mode::EXTEND;
+
+    if (algorithm == placer::GOLD)
+    {
+        graph_oriented_layout_design_params gps{};
+        gps.mode          = graph_oriented_layout_design_params::effort_mode::HIGH_EFFICIENCY;
+        const auto placed = graph_oriented_layout_design(opened.network, gps);
+        REQUIRE(placed.has_value());
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): REQUIRE checks presence.
+        return {hexagonalization(*placed, ps), opened.registers};
+    }
 
     return {hexagonalization(orthogonal<cartesian_layout>(opened.network), ps), opened.registers};
 }
@@ -287,6 +307,40 @@ TEST_CASE("Closing registers pads nested return wires to equal loop lengths", "[
 
     CHECK(lyt.num_pis() == 1u);
     CHECK(lyt.num_pos() == 1u);
+    check_return_wires(closed);
+    CHECK(drvs(lyt) == 0u);
+    check_sequential_function(source, closed);
+}
+
+TEST_CASE("Closing registers routes the return wire around the side nearer to the register pins", "[close-registers]")
+{
+    // q' = load ? in : q, out = q; orthogonal places the register pins at the left edge, gold at the right edge
+    const auto source = blueprints::delay_line_memory_network<mockturtle::sequential<technology_network>>();
+
+    const auto algorithm = GENERATE(placer::ORTHOGONAL, placer::GOLD);
+    CAPTURE(static_cast<int>(algorithm));
+
+    const auto [open, registers] = open_layout(source, algorithm);
+    const auto  closed           = close_registers(open, registers);
+    const auto& lyt              = closed.layout;
+
+    REQUIRE(closed.registers.size() == 1u);
+    const auto& r = closed.registers[0];
+
+    // the wire leaves and enters diagonally towards its side, so it never passes the pins on the other side
+    for (const auto& t : r.return_wire)
+    {
+        CAPTURE(t.x, t.y);
+        if (algorithm == placer::ORTHOGONAL)
+        {
+            CHECK(t.x <= std::max(r.input_tile.x, r.output_tile.x));
+        }
+        else
+        {
+            CHECK(t.x >= std::min(r.input_tile.x, r.output_tile.x));
+        }
+    }
+
     check_return_wires(closed);
     CHECK(drvs(lyt) == 0u);
     check_sequential_function(source, closed);

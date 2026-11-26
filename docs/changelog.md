@@ -44,8 +44,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     and a primary output, so that physical design algorithms can place and route the network. The pairs identify the
     feedback loops to close again in the layout.
   - `physical_design::close_registers` closes these loops in a row-clocked hexagonal layout with return wires around
-    the layout. Meanders pad the nested return wires so that all loops are equally long, a multiple of the clock
-    period.
+    the layout. Each return wire runs around the side that gives the shortest loops. Meanders pad the nested return
+    wires so that all loops are equally long, a multiple of the clock period.
   - `synthesis::fanout_substitution` keeps the registers of sequential networks and builds fanout trees for
     register outputs.
 

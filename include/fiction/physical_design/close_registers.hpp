@@ -329,13 +329,15 @@ struct return_lane
  * output that receives the register input and the primary input that carries the register output become wires, and a
  * return wire connects them around the outside of the layout. The other primary inputs and outputs remain.
  *
- * The return wires leave the bottom row to the south-east, rise to the right of the layout, and enter the top row from
- * the north-east. They therefore need tiles whose ports differ from those of the Bestagon library: wires that carry
- * signals northwards, and turns with both ports on the same side. Every tile of a return wire whose clock number does
- * not follow from the row clocking gets an individual clock number, so that each tile is clocked one phase after its
- * predecessor. Every loop's length is a multiple of the number of clock phases, so a loop holds
- * `loop_length / num_clocks()` values at once. The layout is enlarged as needed and its contents are moved down by a
- * multiple of the clocking scheme's period.
+ * A return wire leaves the bottom row diagonally towards its side of the layout, rises beside the layout, and enters
+ * the top row diagonally from the same side. The return wires of the registers whose pins lie furthest left run around
+ * the left side, the others around the right side; `close_registers` tries every such split and takes the one with the
+ * shortest loops, and among those the smallest layout. The return wires therefore need tiles whose ports differ from
+ * those of the Bestagon library: wires that carry signals northwards, and turns with both ports on the same side. Every
+ * tile of a return wire whose clock number does not follow from the row clocking gets an individual clock number, so
+ * that each tile is clocked one phase after its predecessor. Every loop's length is a multiple of the number of clock
+ * phases, so a loop holds `loop_length / num_clocks()` values at once. The layout is enlarged as needed, and its
+ * contents are moved to the right and down by a multiple of the clocking scheme's period.
  *
  * All loops have the same length, so that the register values of one clock cycle arrive together. Nested return wires
  * are longer the further out they run, so the inner ones get meanders: each meander descends next to the rising part of
@@ -349,7 +351,8 @@ struct return_lane
  * @param ps Parameters.
  * @return The layout with closed loops and one entry per register.
  * @throws std::invalid_argument If `ps.spacing` is 0, the layout is not row-clocked with pointy-top tiles, a register
- * pin is missing or not in its outer row, or the return wires would cross.
+ * pin is missing or not in its outer row, or the register input and output pins do not lie in the same order from left
+ * to right, so that the return wires would cross.
  * @throws std::logic_error If a return wire collides with another object or misses its length, which the construction
  * rules out.
  */
@@ -406,18 +409,18 @@ struct return_lane
         }
     }
 
-    // the return wire of the rightmost register input runs innermost; nested wires do not cross if the register
-    // outputs come in the same order
-    std::vector<std::size_t> order(registers.size());
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    std::ranges::sort(order,
-                      [&pins](const auto a, const auto b) { return pins[a].input_tile.x > pins[b].input_tile.x; });
-    for (std::size_t k = 1; k < order.size(); ++k)
+    // nested return wires do not cross if the register inputs and outputs lie in the same order from left to right
+    std::vector<std::size_t> by_input(registers.size());
+    std::iota(by_input.begin(), by_input.end(), std::size_t{0});
+    std::ranges::sort(by_input,
+                      [&pins](const auto a, const auto b) { return pins[a].input_tile.x < pins[b].input_tile.x; });
+    for (std::size_t k = 1; k < by_input.size(); ++k)
     {
-        if (pins[order[k]].output_tile.x >= pins[order[k - 1]].output_tile.x)
+        if (pins[by_input[k]].output_tile.x <= pins[by_input[k - 1]].output_tile.x)
         {
             throw std::invalid_argument(fmt::format("the return wires of registers '{}' and '{}' would cross",
-                                                    registers[order[k - 1]].pi_name, registers[order[k]].pi_name));
+                                                    registers[by_input[k - 1]].pi_name,
+                                                    registers[by_input[k]].pi_name));
         }
     }
 
@@ -426,125 +429,223 @@ struct return_lane
     const auto loop_length = [height](const detail::return_lane& lane)
     { return static_cast<uint32_t>(height + static_cast<int32_t>(lane.tiles.size())); };
 
-    // the number of meanders per lane, and the depth of each; meanders widen a lane and move the lanes around it
-    // outwards, which makes those longer, so the meanders are added until every lane can reach the longest loop
-    std::vector<std::vector<int32_t>> depths(registers.size());
-    std::vector<detail::return_lane>  lanes(registers.size());
-    int32_t                           margin = 0;
-
-    const auto route = [&]
+    /**
+     * The return wires of one split into sides, padded to equal lengths.
+     */
+    struct routing
     {
-        // the rising column of each lane, from the inside out; each meander widens its lane by two columns
-        std::vector<int32_t> columns(order.size());
-        auto                 column = width + static_cast<int32_t>(ps.gap);
-        for (const auto i : order)
-        {
-            columns[i] = column;
-            column += static_cast<int32_t>(ps.spacing + (2 * depths[i].size()));
-        }
-        const auto outermost = columns[order.back()] + static_cast<int32_t>(2 * depths[order.back()].size());
-
-        // a frame that is large enough in every direction; rows move by multiples of the period, which keeps the row
-        // clocking and the offset of the shifted rows
-        margin = (((2 * (outermost + period + 2)) / period) + 1) * period;
-        const layouts::hexagonal_layout frame{lyt.get_arrangement(),
-                                              {outermost + period + 4, height + (2 * margin), 1}};
-
-        for (std::size_t i = 0; i < pins.size(); ++i)
-        {
-            const auto& p = pins[i];
-            lanes[i] =
-                detail::route_return_lane(frame, {p.input_tile.x, p.input_tile.y + margin},
-                                          {p.output_tile.x, p.output_tile.y + margin}, columns[i], phases, depths[i]);
-        }
+        /**
+         * One lane per register, in coordinates of the layout moved down by `margin` rows; tiles left of the layout
+         * have negative x-coordinates.
+         */
+        std::vector<detail::return_lane> lanes;
+        /**
+         * Common loop length.
+         */
+        uint32_t target{0};
+        /**
+         * Rows above the layout in the routing frame.
+         */
+        int32_t margin{0};
     };
 
-    // each meander adds at least one depth unit; the limit only guards against a geometry that cannot converge
-    constexpr uint32_t max_rounds = 1000;
-
-    uint32_t target = 0;
-    for (uint32_t round = 0;; ++round)
+    // routes the return wires of the `k` registers with the leftmost inputs around the left side and the others around
+    // the right side; the left side is routed in a mirrored frame, which is the same hexagonal grid after a shift by
+    // one row, so that `route_return_lane` only ever routes to the right
+    const auto split = [&](const std::size_t k)
     {
-        if (round == max_rounds)
+        // the lanes of each side from the inside out
+        const std::vector<std::size_t> left(by_input.cbegin(), by_input.cbegin() + static_cast<std::ptrdiff_t>(k));
+        const std::vector<std::size_t> right(by_input.crbegin(), by_input.crend() - static_cast<std::ptrdiff_t>(k));
+        std::vector<bool>              mirrored(registers.size(), false);
+        for (const auto i : left)
         {
-            throw std::logic_error("the loops cannot be padded to equal lengths");
+            mirrored[i] = true;
         }
 
-        for (auto& d : depths)
+        // the number of meanders per lane, and the depth of each
+        std::vector<std::vector<int32_t>> depths(registers.size());
+        routing                           r{.lanes = std::vector<detail::return_lane>(registers.size())};
+
+        const auto route = [&]
         {
-            std::ranges::fill(d, 0);
+            // the rising column of each lane, from the inside out; each meander widens its lane by two columns
+            std::vector<int32_t> columns(registers.size());
+            int32_t              outermost = width;
+            for (const auto* side : {&right, &left})
+            {
+                auto column = width + static_cast<int32_t>(ps.gap);
+                for (const auto i : *side)
+                {
+                    columns[i] = column;
+                    column += static_cast<int32_t>(ps.spacing + (2 * depths[i].size()));
+                }
+                if (!side->empty())
+                {
+                    outermost = std::max(outermost,
+                                         columns[side->back()] + static_cast<int32_t>(2 * depths[side->back()].size()));
+                }
+            }
+
+            // a frame that is large enough in every direction; rows move by multiples of the period, which keeps the
+            // row clocking and the offset of the shifted rows
+            r.margin = (((2 * (outermost + period + 2)) / period) + 1) * period;
+            const layouts::hexagonal_layout frame{lyt.get_arrangement(),
+                                                  {outermost + period + 4, height + (2 * r.margin) + 1, 1}};
+
+            for (std::size_t i = 0; i < pins.size(); ++i)
+            {
+                // mirroring x around the layout and moving one row down maps the grid onto itself
+                const auto shift    = mirrored[i] ? 1 : 0;
+                const auto to_frame = [&](const coordinate& c)
+                { return coordinate{mirrored[i] ? width - 1 - c.x : c.x, c.y + r.margin + shift}; };
+                const auto& p    = pins[i];
+                auto        lane = detail::route_return_lane(frame, to_frame(p.input_tile), to_frame(p.output_tile),
+                                                             columns[i], phases, depths[i]);
+                if (mirrored[i])
+                {
+                    for (auto& t : lane.tiles)
+                    {
+                        t = coordinate{width - 1 - t.x, t.y - shift};
+                    }
+                    lane.top -= shift;
+                    lane.bottom -= shift;
+                }
+                r.lanes[i] = std::move(lane);
+            }
+        };
+
+        // meanders widen a lane and move the lanes around it outwards, which makes those longer, so the meanders are
+        // added until every lane can reach the longest loop; each meander adds at least one depth unit, and the limit
+        // only guards against a geometry that cannot converge
+        constexpr uint32_t max_rounds = 1000;
+        for (uint32_t round = 0;; ++round)
+        {
+            if (round == max_rounds)
+            {
+                throw std::logic_error("the loops cannot be padded to equal lengths");
+            }
+
+            for (auto& d : depths)
+            {
+                std::ranges::fill(d, 0);
+            }
+            route();
+
+            // every loop length is even, and the target is a multiple of the number of clock phases
+            r.target = 0;
+            for (const auto& lane : r.lanes)
+            {
+                r.target = std::max(r.target, loop_length(lane));
+            }
+            r.target = ((r.target + static_cast<uint32_t>(period) - 1) / static_cast<uint32_t>(period)) *
+                       static_cast<uint32_t>(period);
+
+            bool done = true;
+            for (std::size_t i = 0; i < r.lanes.size(); ++i)
+            {
+                const auto reach =
+                    loop_length(r.lanes[i]) + (2 * static_cast<uint32_t>(std::reduce(r.lanes[i].max_depths.cbegin(),
+                                                                                     r.lanes[i].max_depths.cend(), 0)));
+                if (reach < r.target)
+                {
+                    depths[i].push_back(0);
+                    done = false;
+                }
+            }
+            if (done)
+            {
+                break;
+            }
+        }
+
+        // fill the meanders in order, each up to its largest depth
+        for (std::size_t i = 0; i < r.lanes.size(); ++i)
+        {
+            auto missing = static_cast<int32_t>((r.target - loop_length(r.lanes[i])) / 2);
+            for (std::size_t m = 0; m < depths[i].size(); ++m)
+            {
+                depths[i][m] = std::min(missing, r.lanes[i].max_depths[m]);
+                missing -= depths[i][m];
+            }
         }
         route();
 
-        // every loop length is even, and the target is a multiple of the number of clock phases
-        target = 0;
-        for (const auto& lane : lanes)
+        for (std::size_t i = 0; i < r.lanes.size(); ++i)
         {
-            target = std::max(target, loop_length(lane));
-        }
-        target = ((target + static_cast<uint32_t>(period) - 1) / static_cast<uint32_t>(period)) *
-                 static_cast<uint32_t>(period);
-
-        bool done = true;
-        for (std::size_t i = 0; i < lanes.size(); ++i)
-        {
-            const auto reach =
-                loop_length(lanes[i]) +
-                (2 * static_cast<uint32_t>(std::reduce(lanes[i].max_depths.cbegin(), lanes[i].max_depths.cend(), 0)));
-            if (reach < target)
+            if (loop_length(r.lanes[i]) != r.target)
             {
-                depths[i].push_back(0);
-                done = false;
+                throw std::logic_error(fmt::format("the loop of register '{}' is {} instead of {} phases long",
+                                                   registers[i].pi_name, loop_length(r.lanes[i]), r.target));
             }
         }
-        if (done)
-        {
-            break;
-        }
-    }
 
-    // fill the meanders in order, each up to its largest depth
-    for (std::size_t i = 0; i < lanes.size(); ++i)
+        return r;
+    };
+
+    // the extent of a routing: leftmost and rightmost column, and the rows from the first row kept to the bottom
+    struct extent
     {
-        auto missing = static_cast<int32_t>((target - loop_length(lanes[i])) / 2);
-        for (std::size_t m = 0; m < depths[i].size(); ++m)
-        {
-            depths[i][m] = std::min(missing, lanes[i].max_depths[m]);
-            missing -= depths[i][m];
-        }
-    }
-    route();
+        int32_t left;
+        int32_t right;
+        int32_t drop;
+        int32_t bottom;
 
-    for (std::size_t i = 0; i < lanes.size(); ++i)
+        [[nodiscard]] int64_t area() const noexcept
+        {
+            return static_cast<int64_t>(right - left + 1) * static_cast<int64_t>(bottom - drop + 1);
+        }
+    };
+    const auto measure = [width, period](const routing& r)
     {
-        if (loop_length(lanes[i]) != target)
+        extent e{.left = 0, .right = width - 1, .drop = 0, .bottom = 0};
+        auto   top = std::numeric_limits<int32_t>::max();
+        for (const auto& lane : r.lanes)
         {
-            throw std::logic_error(fmt::format("the loop of register '{}' is {} instead of {} phases long",
-                                               registers[i].pi_name, loop_length(lanes[i]), target));
+            top      = std::min(top, lane.top);
+            e.bottom = std::max(e.bottom, lane.bottom);
+            for (const auto& t : lane.tiles)
+            {
+                e.left  = std::min(e.left, static_cast<int32_t>(t.x));
+                e.right = std::max(e.right, static_cast<int32_t>(t.x));
+            }
+        }
+        // the unused rows above the highest return wire are dropped
+        e.drop = detail::round_down(top, period);
+        return e;
+    };
+
+    // the split with the shortest loops, and among those the smallest area
+    auto best        = split(0);
+    auto best_extent = measure(best);
+    for (std::size_t k = 1; k <= registers.size(); ++k)
+    {
+        auto       candidate = split(k);
+        const auto e         = measure(candidate);
+        if (candidate.target < best.target || (candidate.target == best.target && e.area() < best_extent.area()))
+        {
+            best        = std::move(candidate);
+            best_extent = e;
         }
     }
 
-    // drop the unused rows above the highest return wire
-    const auto top    = std::ranges::min(lanes, {}, &detail::return_lane::top).top;
-    const auto bottom = std::ranges::max(lanes, {}, &detail::return_lane::bottom).bottom;
-    const auto drop   = detail::round_down(top, period);
-    const auto shift  = margin - drop;
-
-    int32_t right = width - 1;
+    auto&      lanes   = best.lanes;
+    const auto shift_x = -best_extent.left;
+    const auto shift_y = best.margin - best_extent.drop;
     for (auto& lane : lanes)
     {
         for (auto& t : lane.tiles)
         {
-            t.y -= drop;
-            right = std::max(right, t.x);
+            t = coordinate{t.x + shift_x, t.y - best_extent.drop};
         }
     }
 
     auto& out = result.layout;
-    out.resize({right + 1, bottom - drop + 1, lyt.layers()});
+    out.resize({best_extent.right + shift_x + 1, best_extent.bottom - best_extent.drop + 1, lyt.layers()});
 
-    // move the contents down, starting at the bottom row so that every target is free, and moving ground tiles before
-    // the crossings above them
+    // move the contents right and down; the highest return wire lies above the layout, so the contents move down by at
+    // least one period, and starting at the bottom row leaves every target free; ground tiles move before the
+    // crossings above them
     std::vector<layouts::layout_object_id> objects{};
     out.foreach_object([&objects](const auto& id) { objects.push_back(id); });
     std::ranges::sort(objects,
@@ -557,7 +658,7 @@ struct return_lane
     for (const auto& id : objects)
     {
         const auto t = out.get_tile(id);
-        out.move_object(id, {t.x, t.y + shift, t.z});
+        out.move_object(id, {t.x + shift_x, t.y + shift_y, t.z});
     }
 
     std::set<coordinate> used{};
