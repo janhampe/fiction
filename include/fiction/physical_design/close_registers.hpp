@@ -49,12 +49,12 @@ struct close_registers_params
     /**
      * Minimum number of empty columns between the layout and the innermost return wire.
      */
-    uint32_t gap{1};
+    uint32_t gap{0};
     /**
      * Number of columns from one return wire to the next, not counting the two columns that each meander of the inner
-     * wire takes.
+     * wire takes. Must be at least 1, so that neighboring return wires use neighboring tiles at the closest.
      */
-    uint32_t spacing{3};
+    uint32_t spacing{1};
 };
 
 /**
@@ -348,8 +348,8 @@ struct return_lane
  * @param registers The register pairs that `open_registers` returned for the layout's network.
  * @param ps Parameters.
  * @return The layout with closed loops and one entry per register.
- * @throws std::invalid_argument If the layout is not row-clocked with pointy-top tiles, a register pin is missing or
- * not in its outer row, or the return wires would cross.
+ * @throws std::invalid_argument If `ps.spacing` is 0, the layout is not row-clocked with pointy-top tiles, a register
+ * pin is missing or not in its outer row, or the return wires would cross.
  * @throws std::logic_error If a return wire collides with another object or misses its length, which the construction
  * rules out.
  */
@@ -366,6 +366,10 @@ struct return_lane
         return result;
     }
 
+    if (ps.spacing == 0)
+    {
+        throw std::invalid_argument("return wires need a spacing of at least one column");
+    }
     if (!layouts::is_row_arrangement(lyt.get_arrangement()))
     {
         throw std::invalid_argument("closing registers requires a hexagonal layout with pointy-top tiles");

@@ -272,8 +272,9 @@ TEST_CASE("Closing registers pads nested return wires to equal loop lengths", "[
     open.replace_clocking_scheme(clocking::row(phases));
 
     close_registers_params ps{};
-    ps.gap = GENERATE(0u, 1u, 2u, 3u);
-    CAPTURE(stages, ps.gap, static_cast<int>(phases));
+    ps.gap     = GENERATE(0u, 1u, 2u, 3u);
+    ps.spacing = GENERATE(1u, 3u);
+    CAPTURE(stages, ps.gap, ps.spacing, static_cast<int>(phases));
 
     const auto  closed = close_registers(open, registers, ps);
     const auto& lyt    = closed.layout;
@@ -321,5 +322,11 @@ TEST_CASE("Closing registers rejects unsuitable layouts", "[close-registers]")
     {
         open.replace_clocking_scheme(clocking::columnar());
         CHECK_THROWS_AS(close_registers(open, registers), std::invalid_argument);
+    }
+    SECTION("return wires without spacing would share tiles")
+    {
+        close_registers_params ps{};
+        ps.spacing = 0;
+        CHECK_THROWS_AS(close_registers(open, registers, ps), std::invalid_argument);
     }
 }
