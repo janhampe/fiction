@@ -115,8 +115,7 @@ uint64_t drv_warnings(const hexagonal_gate_layout& lyt)
     return st.warnings;
 }
 
-// both wires of every crossing on a return wire run straight through it, along opposite diagonals, as a crossing tile
-// requires; the layouts of `hexagonalization` also stack two wires that turn, on other tiles
+// both wires of every crossing on a return wire run straight through it along opposite diagonals
 void check_return_wire_crossings(const closed_layout& closed)
 {
     using coordinate = layout_base::coordinate;
@@ -497,16 +496,15 @@ TEST_CASE("Closing registers routes the return wire around the side nearer to th
 
 TEST_CASE("Closing registers finds the split with the shortest loops", "[close-registers]")
 {
-    // the expected loop lengths and areas are those of the best split among all of them; in the shift registers, the
-    // best split has fewer return wires on the left than the split at which the search starts, in the moved word more,
-    // and two splits of the 5-stage shift register and of the moved word give equally short loops
+    // expected: the best of all splits; the cases cover walks down and up, and a tie that the area decides
     using sequential_network = mockturtle::names_view<mockturtle::sequential<technology_network>>;
     const auto [name, source, columns, area, loop_length] =
         GENERATE(table<std::string, sequential_network, int32_t, uint64_t, uint32_t>({
-            {"5-stage shift register", shift_register(5), 0, 25 * 67, 120},
-            {"9-stage shift register", shift_register(9), 0, 49 * 131, 232},
-            {"16-stage shift register", shift_register(16), 0, 86 * 239, 400},
-            {"7-bit word moved right", delay_line_word(7), 14, 64 * 225, 428},
+            {"4-stage shift register moved right", shift_register(4), 6, 28 * 26, 84},
+            {"5-stage shift register", shift_register(5), 0, 30 * 30, 96},
+            {"9-stage shift register", shift_register(9), 0, 52 * 48, 160},
+            {"16-stage shift register", shift_register(16), 0, 98 * 74, 292},
+            {"7-bit word moved right", delay_line_word(7), 14, 64 * 137, 324},
         }));
     CAPTURE(name);
 
@@ -552,8 +550,7 @@ TEST_CASE("Closing registers extends the primary inputs and outputs to the edge"
 
 TEST_CASE("Closing registers extends neighboring pins under one return wire to the edge", "[close-registers]")
 {
-    // the 2-bit delay-line word placed by gold and hexagonalized: both primary outputs lie under the descent of the
-    // same return wire, next to its rising part, so the left output wire has to leave room for the right one
+    // the 2-bit word placed by gold: both primary outputs lie under one return wire, next to its rising part
     const auto open = layouts::io::read_fgl_layout<hexagonal_layout>(
         fmt::format("{}/resources/close_registers/delay_line_word_gold.fgl", TEST_PATH));
     const std::vector<synthesis::opened_register> registers{

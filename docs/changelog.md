@@ -45,8 +45,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
     feedback loops to close again in the layout.
   - `physical_design::close_registers` closes these loops in a row-clocked hexagonal layout with return wires around
     the layout. Each return wire runs around the left or the right side, split so that the loops are short. Meanders
-    pad the nested return wires so that all loops are equally long, a multiple of the clock period. The other
-    primary inputs and outputs move to the edge of the layout, crossing the return wires.
+    pad the nested return wires so that all loops are equally long, a multiple of the clock period. Return wires
+    zigzag along a row where no other wire crosses them. The other primary inputs and outputs move to the edge of the
+    layout, crossing the return wires.
   - `synthesis::fanout_substitution` keeps the registers of sequential networks and builds fanout trees for
     register outputs.
 

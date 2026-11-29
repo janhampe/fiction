@@ -81,9 +81,8 @@ struct closed_register
      */
     layouts::layout_base::coordinate output_tile;
     /**
-     * Tile of the return wire where the reset value enters the loop. It lies as many tiles before `output_tile` as the
-     * layout has rows above `output_tile`, so the value it passes on reaches `output_tile` together with the primary
-     * inputs that enter in the top row: the register value of a clock cycle meets the primary inputs of that cycle.
+     * Tile of the return wire where the reset value enters the loop, as many tiles before `output_tile` as the layout
+     * has rows above it, so that the register value of a clock cycle meets the primary inputs of that cycle.
      */
     layouts::layout_base::coordinate reset_tile;
     /**
@@ -191,20 +190,33 @@ struct return_lane
     std::vector<int32_t> max_depths;
 };
 /**
- * Routes one return wire in a pointy-top hexagonal frame. The wire leaves the register input to the south-east until
- * it reaches `column`, turns around, rises, turns around again, and enters the register output from the north-east.
- * Every step changes the row by one.
+ * Where a part of a return wire stops running diagonally and zigzags along a row instead.
+ */
+struct flat_start
+{
+    /**
+     * Column the diagonal has to reach.
+     */
+    int32_t column{0};
+    /**
+     * Row the diagonal has to reach.
+     */
+    int32_t row{0};
+};
+/**
+ * Routes one return wire in a pointy-top hexagonal frame: south-east from the register input to `column`, up, and
+ * south-west into the register output. Every step changes the row by one. Past `descent_flat` and `arrival_flat`, the
+ * wire zigzags between two rows instead of running diagonally.
  *
- * Without meanders, the wire rises along `column`, and the descent is extended until the loop length is a multiple of
- * `num_clocks`. Each meander takes two more columns: the wire rises in one column, turns around below the wire that
- * enters the register output, descends in the next column, and turns around again to rise in the column after that.
- * A meander of depth `d` descends over `d + 1` tiles and adds `2 * d + 4` tiles to the loop. The meanders lie above the
- * lower turn, so they leave the rows below the lane free for the lanes around it.
+ * Without meanders, the descent is extended until the loop length is a multiple of `num_clocks`. Each meander takes two
+ * more columns beside `column`; a meander of depth `d` adds `2 * d + 4` tiles.
  *
  * @param frame Geometry to route in.
  * @param input Register input pin, in the bottom row of the placed logic.
  * @param output Register output pin, in the top row of the placed logic.
  * @param column Column at which the wire rises.
+ * @param descent_flat Where the part below the placed logic starts to zigzag.
+ * @param arrival_flat Where the part above the placed logic starts to zigzag, walking from the register output.
  * @param num_clocks Number of clock phases.
  * @param depths Depth of each meander, at most the lane's `max_depths`, which do not depend on `depths`.
  * @return The return wire.
@@ -213,17 +225,27 @@ struct return_lane
 [[nodiscard]] inline return_lane route_return_lane(const layouts::hexagonal_layout&        frame,
                                                    const layouts::layout_base::coordinate& input,
                                                    const layouts::layout_base::coordinate& output, const int32_t column,
+                                                   const flat_start& descent_flat, const flat_start& arrival_flat,
                                                    const uint32_t num_clocks, const std::vector<int32_t>& depths)
 {
     using coordinate = layouts::layout_base::coordinate;
 
-    // the tiles from `start`, excluded, to the first tile at or beyond `target`, stepping with `step`
-    const auto walk_to_column = [](auto current, const int32_t target, const auto& step)
+    // the tiles from `start`, excluded, to the first tile at or beyond `target`: north-east or south-east until past
+    // `flat`, then alternately away from the placed logic and back
+    const auto walk_to_column = [&frame](auto current, const int32_t target, const flat_start& flat, const bool up)
     {
+        const auto away = [&frame, up](const coordinate& c) { return up ? frame.north_east(c) : frame.south_east(c); };
+        const auto back = [&frame, up](const coordinate& c) { return up ? frame.south_east(c) : frame.north_east(c); };
+
         std::vector<coordinate> tiles{};
+        auto                    zigzag  = false;
+        auto                    outward = true;
         while (tiles.empty() || current.x < target)
         {
-            current = neighbor(step(current));
+            zigzag  = zigzag || (!tiles.empty() && current.x >= flat.column &&
+                                 (up ? current.y <= flat.row : current.y >= flat.row));
+            current = neighbor(!zigzag || outward ? away(current) : back(current));
+            outward = !zigzag || !outward;
             tiles.push_back(current);
         }
         return tiles;
@@ -232,26 +254,35 @@ struct return_lane
     const auto meanders = static_cast<int32_t>(depths.size());
 
     // descent: south-east from the register input
-    auto descent = walk_to_column(input, column, [&frame](const auto& c) { return frame.south_east(c); });
+    auto descent = walk_to_column(input, column, descent_flat, false);
     // the first rising column; each meander adds two more
     const auto first = neighbor(frame.north_east(descent.back())).x;
     // arrival, walked backwards: north-east from the register output to the last rising column
-    const auto arrival = walk_to_column(output, meanders == 0 ? column : first + (2 * meanders),
-                                        [&frame](const auto& c) { return frame.north_east(c); });
+    const auto arrival = walk_to_column(output, meanders == 0 ? column : first + (2 * meanders), arrival_flat, true);
 
     if (meanders == 0)
     {
-        // the loop is 2 * (bottom - top) phases long
-        while ((2 * (descent.back().y - arrival.back().y)) % static_cast<int32_t>(num_clocks) != 0)
+        // the placed logic, the descent, the rise from the lower to the upper turn, and the arrival
+        const auto loop = [&]
+        {
+            return (input.y - output.y + 1) + static_cast<int32_t>(descent.size()) +
+                   (descent.back().y - arrival.back().y - 1) + static_cast<int32_t>(arrival.size());
+        };
+        while (loop() % static_cast<int32_t>(num_clocks) != 0)
         {
             descent.push_back(neighbor(frame.south_east(descent.back())));
         }
     }
 
-    return_lane lane{.tiles = descent, .bottom = descent.back().y, .top = arrival.back().y, .max_depths = {}};
+    return_lane lane{
+        .tiles      = descent,
+        .bottom     = std::ranges::max(descent, {}, [](const coordinate& c) { return c.y; }).y,
+        .top        = std::ranges::min(arrival, {}, [](const coordinate& c) { return c.y; }).y,
+        .max_depths = {},
+    };
 
-    // each meander turns around one row below the arrival in the two columns of its upper turn, and descends at most
-    // to the row above the lower turn
+    // each meander turns around below the arrival in the two columns of its upper turn, and descends at most to the
+    // row above the lower turn
     std::vector<int32_t> tops{};
     for (auto i = 0; i < meanders; ++i)
     {
@@ -264,8 +295,14 @@ struct return_lane
                 low = std::max(low, t.y);
             }
         }
-        tops.push_back(low + 1);
-        lane.max_depths.push_back(lane.bottom - 1 - tops.back());
+        // the upper turn passes the tile north-east of the rising column
+        auto top = low + 1;
+        while (std::ranges::find(arrival, neighbor(frame.north_east(coordinate{x, top}))) != arrival.cend())
+        {
+            ++top;
+        }
+        tops.push_back(top);
+        lane.max_depths.push_back(descent.back().y - 1 - tops.back());
 
         if (lane.max_depths.back() < 0)
         {
@@ -338,13 +375,11 @@ enum class edge_tile : uint8_t
      */
     EMPTY,
     /**
-     * A return wire that runs straight from north-east to south-west, which a wire from north-west to south-east can
-     * cross.
+     * A return wire running straight from north-east to south-west.
      */
     RISING,
     /**
-     * A return wire that runs straight from north-west to south-east, which a wire from north-east to south-west can
-     * cross.
+     * A return wire running straight from north-west to south-east.
      */
     FALLING,
     /**
@@ -388,11 +423,9 @@ struct edge_grid
     }
 };
 /**
- * Routes the wire of a primary input up to the top row, or of a primary output down to the bottom row, of a
- * pointy-top layout. Every step changes the row by one, and the wire keeps as close to the column of `start` as it
- * can within `window` columns to each side. It uses empty tiles and crosses return wires that run straight along the
- * other diagonal; it leaves such a crossing in the direction it entered, because the tile in the other direction holds
- * the same return wire. The edge tile is empty.
+ * Routes the wire of a primary input up to the top row, or of a primary output down to the bottom row, as close to the
+ * column of `start` as possible. The wire uses empty tiles and crosses return wires that run straight along the other
+ * diagonal.
  *
  * @param lyt Geometry of the layout.
  * @param grid The tiles of the layout.
@@ -489,35 +522,14 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
 }  // namespace detail
 
 /**
- * Closes the feedback loops of a layout whose network was opened by `open_registers`. For every register, the primary
- * output that receives the register input and the primary input that carries the register output become wires, and a
- * return wire connects them around the outside of the layout. The other primary inputs and outputs remain, and those in
- * the top and the bottom row of `lyt` move to the top and the bottom row of the enlarged layout.
+ * Closes the feedback loops of a layout whose network was opened by `open_registers`. The pins of each register become
+ * wires that a return wire connects around the left or the right side of the layout; the sides follow from a search for
+ * the shortest loops. All loops are equally long, a multiple of the clocking scheme's period, and inner return wires
+ * get meanders. Return wires zigzag along a row where no other wire crosses them. The remaining primary inputs and
+ * outputs move to the top and the bottom row and cross the return wires.
  *
- * A return wire leaves the bottom row diagonally towards its side of the layout, rises beside the layout, and enters
- * the top row diagonally from the same side. The return wires of the registers whose pins lie furthest left run around
- * the left side, the others around the right side. `close_registers` searches these splits for the one with the
- * shortest loops, and among those the smallest layout: the search starts at the split whose left side has the longer
- * loops before the meanders and moves the split in each direction until the loops get longer. The search therefore
- * finds the shortest loops if they fall and then rise across the splits. The return wires need tiles whose ports differ
- * from those of the Bestagon library: wires that carry signals northwards, and turns with both ports on the same side.
- * Every tile of a return wire whose clock number does not follow from the row clocking gets an individual clock number,
- * so that each tile is clocked one phase after its predecessor. Every loop's length is a multiple of the number of
- * clock phases, so a loop holds `loop_length / num_clocks()` values at once. The layout is enlarged as needed, and its
- * contents are moved to the right and down by a multiple of the clocking scheme's period.
- *
- * All loops have the same length, so that the register values of one clock cycle arrive together. Nested return wires
- * are longer the further out they run, so the inner ones get meanders: each meander descends next to the rising part of
- * the wire and rises again, which takes two more columns. The meanders move the outer wires outwards, which makes those
- * longer too, so `close_registers` adds meanders until every loop can reach the length of the longest one, rounded up
- * to a multiple of the number of clock phases.
- *
- * The wires of the moved primary inputs and outputs keep close to their columns. They cross a return wire where both
- * wires run straight along opposite diagonals, as the crossing tile of the Bestagon library requires, and use empty
- * tiles otherwise. All primary inputs move up by the same number of rows, a multiple of the clocking scheme's period,
- * so each register's reset value enters its loop at `reset_tile`, as many tiles before the register output: the
- * register value of a clock cycle then meets the primary inputs of that cycle. The primary outputs take the same number
- * of rows longer to arrive.
+ * The return wires need tiles that the Bestagon library lacks: wires that carry signals northwards, turns with both
+ * ports on one side, and individual clock numbers.
  *
  * @param lyt Row-clocked hexagonal layout with pointy-top tiles, e.g., from `hexagonalization` with extended input and
  * output pins. Every register output pin must lie in the top row and every register input pin in the bottom row.
@@ -598,6 +610,29 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
         }
     }
 
+    // the columns of the other primary inputs in the top row and outputs in the bottom row, whose wires cross the
+    // return wires, which only their diagonal parts allow
+    std::vector<int32_t> top_pins{};
+    std::vector<int32_t> bottom_pins{};
+    const auto           is_register_pin = [&pins](const layouts::layout_object_id id)
+    { return std::ranges::any_of(pins, [id](const auto& p) { return p.input == id || p.output == id; }); };
+    lyt.foreach_pi(
+        [&](const auto& id)
+        {
+            if (lyt.get_tile(id).y == 0 && !is_register_pin(id))
+            {
+                top_pins.push_back(static_cast<int32_t>(lyt.get_tile(id).x));
+            }
+        });
+    lyt.foreach_po(
+        [&](const auto& id)
+        {
+            if (lyt.get_tile(id).y == height - 1 && !is_register_pin(id))
+            {
+                bottom_pins.push_back(static_cast<int32_t>(lyt.get_tile(id).x));
+            }
+        });
+
     const int32_t period = phases % 2 == 0 ? phases : 2 * phases;
 
     const auto loop_length = [height](const detail::return_lane& lane)
@@ -642,10 +677,8 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
     // meanders only lengthen loops, so the longest loop before the meanders, rounded up, bounds the common length
     const auto bound = [&round_up](const routing& r) { return round_up(std::max(r.longest_left, r.longest_right)); };
 
-    // routes the return wires of the `k` registers with the leftmost inputs around the left side and the others around
-    // the right side, and pads the loops to a common length unless its bound exceeds `limit`; the left side is routed
-    // in a mirrored frame, which is the same hexagonal grid after a shift by one row, so that `route_return_lane` only
-    // ever routes to the right
+    // routes the `k` registers with the leftmost pins around the left side and the others around the right side, and
+    // pads the loops unless their bound exceeds `limit`; the left side is routed in a mirrored frame
     const auto split = [&](const std::size_t k, const uint32_t limit)
     {
         // the lanes of each side from the inside out
@@ -687,31 +720,57 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
             const layouts::hexagonal_layout frame{lyt.get_arrangement(),
                                                   {outermost + period + 4, height + (2 * r.margin) + 1, 1}};
 
-            for (std::size_t i = 0; i < pins.size(); ++i)
+            for (const auto* side : {&right, &left})
             {
-                // mirroring x around the layout and moving one row down maps the grid onto itself
-                const auto shift    = mirrored[i] ? 1 : 0;
-                const auto to_frame = [&](const coordinate& c)
-                { return coordinate{mirrored[i] ? width - 1 - c.x : c.x, c.y + r.margin + shift}; };
-                const auto& p    = pins[i];
-                auto        lane = detail::route_return_lane(frame, to_frame(p.input_tile), to_frame(p.output_tile),
-                                                             columns[i], phases, depths[i]);
-                if (mirrored[i])
+                // the rows that the zigzags of the next lane outwards have to reach, in frame coordinates
+                std::optional<int32_t> above{};
+                std::optional<int32_t> below{};
+                for (const auto i : *side)
                 {
-                    for (auto& t : lane.tiles)
+                    // mirroring x around the layout and moving one row down maps the grid onto itself
+                    const auto shift    = mirrored[i] ? 1 : 0;
+                    const auto to_frame = [&](const coordinate& c)
+                    { return coordinate{mirrored[i] ? width - 1 - c.x : c.x, c.y + r.margin + shift}; };
+                    // the first column clear of the pins between `from` and the side of the lane
+                    const auto clear = [&](const std::vector<int32_t>& xs, const int32_t from)
                     {
-                        t = coordinate{width - 1 - t.x, t.y - shift};
+                        auto column = from;
+                        for (const auto x : xs)
+                        {
+                            if (const auto f = mirrored[i] ? width - 1 - x : x; f > from)
+                            {
+                                column = std::max(column, f + 2);
+                            }
+                        }
+                        return column;
+                    };
+
+                    const auto& p      = pins[i];
+                    const auto  input  = to_frame(p.input_tile);
+                    const auto  output = to_frame(p.output_tile);
+                    auto        lane   = detail::route_return_lane(
+                        frame, input, output, columns[i],
+                        {.column = clear(bottom_pins, input.x), .row = below.value_or(input.y + 1)},
+                        {.column = clear(top_pins, output.x), .row = above.value_or(output.y - 1)}, phases, depths[i]);
+                    above = lane.top - static_cast<int32_t>(ps.spacing);
+                    below = lane.bottom + static_cast<int32_t>(ps.spacing);
+
+                    if (mirrored[i])
+                    {
+                        for (auto& t : lane.tiles)
+                        {
+                            t = coordinate{width - 1 - t.x, t.y - shift};
+                        }
+                        lane.top -= shift;
+                        lane.bottom -= shift;
                     }
-                    lane.top -= shift;
-                    lane.bottom -= shift;
+                    r.lanes[i] = std::move(lane);
                 }
-                r.lanes[i] = std::move(lane);
             }
         };
 
-        // meanders widen a lane and move the lanes around it outwards, which makes those longer, so the meanders are
-        // added until every lane can reach the longest loop; each meander adds at least one depth unit, and the limit
-        // only guards against a geometry that cannot converge
+        // meanders move the outer lanes outwards, which lengthens them, so they are added until every lane can reach
+        // the longest loop
         route();
         for (std::size_t i = 0; i < r.lanes.size(); ++i)
         {
@@ -824,9 +883,8 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
         return e;
     };
 
-    // the search starts at the first split whose left side has the longer loops before the meanders: moving one more
-    // register to the left adds an outer left lane and removes the outer right lane without moving the other lanes, so
-    // the longest left loop before the meanders grows with `k` and the longest right one shrinks
+    // before the meanders, the longest left loop grows with `k` and the longest right loop shrinks, so a binary search
+    // finds the first split whose left side is longer
     std::size_t first = 0;
     std::size_t last  = registers.size();
     while (first < last)
@@ -846,10 +904,9 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
     std::size_t best_k      = first;
     auto        best        = split(best_k, std::numeric_limits<uint32_t>::max());
     auto        best_extent = measure(best);
-    // tries the split `k` and returns false if its loops are longer than the shortest ones so far, where the walk away
-    // from the first split stops; the bound falls and then rises across the splits, and so did the loops with meanders
-    // in every layout measured, but that is not proven: if a layout breaks it, trying every split costs one padded
-    // routing per register
+    // tries the split `k`; returns false if its loops are longer than the best so far, which ends the walk; this
+    // assumes that the loop length falls and then rises across the splits, which is not proven; trying every split is
+    // exact
     const auto try_split = [&](const std::size_t k)
     {
         auto candidate = split(k, best.target);
@@ -887,9 +944,8 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
     auto& out = result.layout;
     out.resize({best_extent.right + shift_x + 1, best_extent.bottom - best_extent.drop + 1, lyt.layers()});
 
-    // move the contents right and down; the highest return wire lies above the layout, so the contents move down by at
-    // least one period, and starting at the bottom row leaves every target free; ground tiles move before the
-    // crossings above them
+    // the contents move down by at least one period, so starting at the bottom row leaves every target free; ground
+    // tiles move before the crossings above them
     std::vector<layouts::layout_object_id> objects{};
     out.foreach_object([&objects](const auto& id) { objects.push_back(id); });
     std::ranges::sort(objects,
@@ -1017,9 +1073,8 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
         }
     }
 
-    // each wire searches a window that grows with the number of return wires it crosses, so for a word of delay-line
-    // cells, whose return wires enclose all pins, the wires take time cubic in the number of registers (16 s for 256);
-    // a straight walk that searches only where it gets stuck would take quadratic time
+    // the search window grows with the number of return wires a pin wire crosses, so the wires can take time cubic in
+    // the number of registers; a straight walk that searches only where it is blocked would take quadratic time
     const auto extend = [&](const layouts::layout_object_id id, const bool upward)
     {
         const auto start = out.get_tile(id);
