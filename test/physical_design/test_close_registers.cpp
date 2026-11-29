@@ -24,6 +24,9 @@
 #include <fiction/layouts/cartesian_layout.hpp>
 #include <fiction/layouts/clocking_scheme.hpp>
 #include <fiction/layouts/gate_layout.hpp>
+#include <fiction/layouts/hexagonal_layout.hpp>
+#include <fiction/layouts/io/read_fgl_layout.hpp>
+#include <fiction/layouts/layout_base.hpp>
 #include <fiction/networks/technology_network.hpp>
 #include <fiction/physical_design/close_registers.hpp>
 #include <fiction/physical_design/graph_oriented_layout_design.hpp>
@@ -44,6 +47,7 @@
 #include <cstdint>
 #include <random>
 #include <ranges>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -98,6 +102,88 @@ uint64_t drvs(const hexagonal_gate_layout& lyt)
     verification::gate_level_drvs(lyt, ps, &st);
 
     return st.drvs;
+}
+
+uint64_t drv_warnings(const hexagonal_gate_layout& lyt)
+{
+    std::ostringstream                  report{};
+    verification::gate_level_drv_params ps{};
+    ps.out = &report;
+    verification::gate_level_drv_stats st{};
+    verification::gate_level_drvs(lyt, ps, &st);
+
+    return st.warnings;
+}
+
+// both wires of every crossing on a return wire run straight through it, along opposite diagonals, as a crossing tile
+// requires; the layouts of `hexagonalization` also stack two wires that turn, on other tiles
+void check_return_wire_crossings(const closed_layout& closed)
+{
+    using coordinate = layout_base::coordinate;
+
+    const auto&          lyt = closed.layout;
+    std::set<coordinate> return_wires{};
+    for (const auto& r : closed.registers)
+    {
+        return_wires.insert(r.return_wire.cbegin(), r.return_wire.cend());
+    }
+
+    // the tiles before and after a wire, without layers
+    const auto ends = [&lyt](const layout_object_id id)
+    {
+        const auto src = lyt.source({.object = id, .index = 0});
+        REQUIRE(src.has_value());
+        std::vector<layout_input_port> sinks{};
+        lyt.foreach_sink(id, [&sinks](const auto& port) { sinks.push_back(port); });
+        REQUIRE(sinks.size() == 1u);
+        // NOLINTNEXTLINE(bugprone-unchecked-optional-access): REQUIRE checks presence.
+        const auto from = lyt.get_tile(*src);
+        const auto to   = lyt.get_tile(sinks[0].object);
+        return std::pair{coordinate{from.x, from.y}, coordinate{to.x, to.y}};
+    };
+
+    lyt.foreach_object(
+        [&](const auto& id)
+        {
+            const auto t = lyt.get_tile(id);
+            if (t.z == 0 || !return_wires.contains(coordinate{t.x, t.y}))
+            {
+                return;
+            }
+            CAPTURE(t.x, t.y);
+            const auto ground = lyt.find_object({t.x, t.y, 0});
+            REQUIRE(ground.has_value());
+            REQUIRE(lyt.is_wire(id));
+            REQUIRE(lyt.is_wire(*ground));  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
+
+            const coordinate c{t.x, t.y};
+            const auto       falling  = std::pair{lyt.north_west(c), lyt.south_east(c)};
+            const auto       rising   = std::pair{lyt.north_east(c), lyt.south_west(c)};
+            const auto       straight = [&](const std::pair<coordinate, coordinate>& e, const auto& diagonal)
+            { return e.first == diagonal.first && e.second == diagonal.second; };
+
+            const auto upper = ends(id);
+            const auto lower = ends(*ground);  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
+            CHECK(((straight(upper, falling) && straight(lower, rising)) ||
+                   (straight(upper, rising) && straight(lower, falling))));
+        });
+}
+
+// every primary input lies in the top row and every primary output in the bottom row
+void check_pins_at_edge(const hexagonal_gate_layout& lyt)
+{
+    lyt.foreach_pi(
+        [&lyt](const auto& id)
+        {
+            CAPTURE(lyt.get_name(id));
+            CHECK(lyt.get_tile(id).y == 0);
+        });
+    lyt.foreach_po(
+        [&lyt](const auto& id)
+        {
+            CAPTURE(lyt.get_name(id));
+            CHECK(lyt.get_tile(id).y == static_cast<int32_t>(lyt.height()) - 1);
+        });
 }
 
 // a shift register a -> r0 -> ... -> r<stages - 1> -> out, whose return wires nest
@@ -204,6 +290,11 @@ void check_return_wires(const closed_layout& closed)
         REQUIRE(src.has_value());
         const auto input = *src;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
         CHECK(lyt.get_tile(input) == r.input_tile);
+
+        // the reset value enters as many tiles before the output tile as the layout has rows above the output tile
+        const auto lead = static_cast<std::size_t>(r.output_tile.y);
+        REQUIRE(lead <= r.return_wire.size());
+        CHECK(r.reset_tile == r.return_wire[r.return_wire.size() - lead]);
     }
 }
 
@@ -223,7 +314,7 @@ void check_sequential_function(const Ntk& source, const closed_layout& closed)
     {
         REQUIRE(r.loop_length == closed.registers[0].loop_length);
 
-        const auto entry = lyt.find_object(r.output_tile);
+        const auto entry = lyt.find_object(r.reset_tile);
         REQUIRE(entry.has_value());
         loops.push_back({
             .object = *entry,  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
@@ -323,6 +414,7 @@ TEST_CASE("Closing registers routes a return wire for each register", "[close-re
         CHECK(closed.registers[0].name == registers[0].pi_name);
         CHECK(closed.registers[0].info.init == mockturtle::register_init::one);
         check_return_wires(closed);
+        check_pins_at_edge(closed.layout);
     }
     SECTION("all connections are adjacent and clocked")
     {
@@ -363,6 +455,7 @@ TEST_CASE("Closing registers pads nested return wires to equal loop lengths", "[
     CHECK(lyt.num_pis() == 1u);
     CHECK(lyt.num_pos() == 1u);
     check_return_wires(closed);
+    check_pins_at_edge(closed.layout);
     CHECK(drvs(lyt) == 0u);
     check_sequential_function(source, closed);
 }
@@ -397,6 +490,7 @@ TEST_CASE("Closing registers routes the return wire around the side nearer to th
     }
 
     check_return_wires(closed);
+    check_pins_at_edge(closed.layout);
     CHECK(drvs(lyt) == 0u);
     check_sequential_function(source, closed);
 }
@@ -426,7 +520,57 @@ TEST_CASE("Closing registers finds the split with the shortest loops", "[close-r
         CHECK(r.loop_length == loop_length);
     }
     check_return_wires(closed);
+    check_pins_at_edge(closed.layout);
     CHECK(drvs(closed.layout) == 0u);
+}
+
+TEST_CASE("Closing registers extends the primary inputs and outputs to the edge", "[close-registers]")
+{
+    // the return wires enclose primary inputs and outputs, whose wires cross them
+    using sequential_network           = mockturtle::names_view<mockturtle::sequential<technology_network>>;
+    const auto [name, source, columns] = GENERATE(table<std::string, sequential_network, int32_t>({
+        {"2-bit word", delay_line_word(2), 0},
+        {"7-bit word moved right", delay_line_word(7), 14},
+        {"9-stage shift register", shift_register(9), 0},
+    }));
+    CAPTURE(name);
+
+    auto [open, registers] = open_layout(source);
+    move_right(open, columns);
+    const auto  closed = close_registers(open, registers);
+    const auto& lyt    = closed.layout;
+
+    CHECK(lyt.num_pis() == source.num_pis());
+    CHECK(lyt.num_pos() == source.num_pos());
+    check_pins_at_edge(lyt);
+    check_return_wires(closed);
+    check_return_wire_crossings(closed);
+    CHECK(drvs(lyt) == 0u);
+    CHECK(drv_warnings(lyt) == 0u);
+    check_sequential_function(source, closed);
+}
+
+TEST_CASE("Closing registers extends neighboring pins under one return wire to the edge", "[close-registers]")
+{
+    // the 2-bit delay-line word placed by gold and hexagonalized: both primary outputs lie under the descent of the
+    // same return wire, next to its rising part, so the left output wire has to leave room for the right one
+    const auto open = layouts::io::read_fgl_layout<hexagonal_layout>(
+        fmt::format("{}/resources/close_registers/delay_line_word_gold.fgl", TEST_PATH));
+    const std::vector<synthesis::opened_register> registers{
+        {.pi_name = "register0", .po_name = "register0_next", .info = {}},
+        {.pi_name = "register1", .po_name = "register1_next", .info = {}},
+    };
+
+    const auto  closed = close_registers(open, registers);
+    const auto& lyt    = closed.layout;
+
+    CHECK(lyt.num_pis() == 3u);
+    CHECK(lyt.num_pos() == 2u);
+    check_pins_at_edge(lyt);
+    check_return_wires(closed);
+    check_return_wire_crossings(closed);
+    CHECK(drvs(lyt) == 0u);
+    CHECK(drv_warnings(lyt) == 0u);
 }
 
 TEST_CASE("Closing registers without registers copies the layout", "[close-registers]")

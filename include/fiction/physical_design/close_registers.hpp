@@ -30,12 +30,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <numeric>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fiction::physical_design
@@ -75,10 +77,15 @@ struct closed_register
      */
     layouts::layout_base::coordinate input_tile;
     /**
-     * Tile of the former register output pin, now the wire where the loop re-enters the layout. Before the first value
-     * has gone once around the loop, this is where the reset value has to come from.
+     * Tile of the former register output pin, now the wire where the loop re-enters the layout.
      */
     layouts::layout_base::coordinate output_tile;
+    /**
+     * Tile of the return wire where the reset value enters the loop. It lies as many tiles before `output_tile` as the
+     * layout has rows above `output_tile`, so the value it passes on reaches `output_tile` together with the primary
+     * inputs that enter in the top row: the register value of a clock cycle meets the primary inputs of that cycle.
+     */
+    layouts::layout_base::coordinate reset_tile;
     /**
      * Tiles of the return wire from `input_tile` to `output_tile`, both excluded, in signal order.
      */
@@ -321,13 +328,171 @@ struct return_lane
 {
     return (value / unit) * unit;
 }
+/**
+ * What a wire to the edge of a layout finds on a tile.
+ */
+enum class edge_tile : uint8_t
+{
+    /**
+     * Nothing.
+     */
+    EMPTY,
+    /**
+     * A return wire that runs straight from north-east to south-west, which a wire from north-west to south-east can
+     * cross.
+     */
+    RISING,
+    /**
+     * A return wire that runs straight from north-west to south-east, which a wire from north-east to south-west can
+     * cross.
+     */
+    FALLING,
+    /**
+     * Anything else.
+     */
+    BLOCKED,
+};
+/**
+ * The `edge_tile` of every tile of a layout, row by row.
+ */
+struct edge_grid
+{
+    /**
+     * Number of columns.
+     */
+    int32_t width{0};
+    /**
+     * The tiles, row by row.
+     */
+    std::vector<edge_tile> tiles;
+
+    /**
+     * The tile at `c`.
+     *
+     * @param c Tile of the layout.
+     * @return A reference to the state of `c`.
+     */
+    [[nodiscard]] edge_tile& operator[](const layouts::layout_base::coordinate& c)
+    {
+        return tiles[(static_cast<std::size_t>(c.y) * static_cast<std::size_t>(width)) + static_cast<std::size_t>(c.x)];
+    }
+    /**
+     * The tile at `c`.
+     *
+     * @param c Tile of the layout.
+     * @return The state of `c`.
+     */
+    [[nodiscard]] edge_tile operator[](const layouts::layout_base::coordinate& c) const
+    {
+        return tiles[(static_cast<std::size_t>(c.y) * static_cast<std::size_t>(width)) + static_cast<std::size_t>(c.x)];
+    }
+};
+/**
+ * Routes the wire of a primary input up to the top row, or of a primary output down to the bottom row, of a
+ * pointy-top layout. Every step changes the row by one, and the wire keeps as close to the column of `start` as it
+ * can within `window` columns to each side. It uses empty tiles and crosses return wires that run straight along the
+ * other diagonal; it leaves such a crossing in the direction it entered, because the tile in the other direction holds
+ * the same return wire. The edge tile is empty.
+ *
+ * @param lyt Geometry of the layout.
+ * @param grid The tiles of the layout.
+ * @param start Tile of the pin.
+ * @param upward `true` to route to the top row, `false` to the bottom row.
+ * @param window Largest distance from the column of `start`.
+ * @return The tiles from `start`, excluded, to the edge, or no value if there is no such wire within `window`.
+ */
+[[nodiscard]] inline std::optional<std::vector<layouts::layout_base::coordinate>>
+route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
+              const layouts::layout_base::coordinate& start, const bool upward, const int32_t window)
+{
+    using coordinate = layouts::layout_base::coordinate;
+
+    const auto rows  = upward ? static_cast<int32_t>(start.y) : static_cast<int32_t>(lyt.height()) - 1 - start.y;
+    const auto first = std::max(0, static_cast<int32_t>(start.x) - window);
+    const auto last  = std::min(static_cast<int32_t>(lyt.width()) - 1, static_cast<int32_t>(start.x) + window);
+    const auto span  = static_cast<std::size_t>(last - first) + 1;
+
+    // the step in direction 0 goes west, the step in direction 1 east
+    const auto step = [&lyt, upward](const coordinate& c, const uint8_t direction)
+    {
+        if (upward)
+        {
+            return direction == 0 ? lyt.north_west(c) : lyt.north_east(c);
+        }
+        return direction == 0 ? lyt.south_west(c) : lyt.south_east(c);
+    };
+    // whether the step into `c` in `direction` finds an empty tile, or a return wire to cross if `crossing` is `true`
+    const auto passable = [&grid, upward](const coordinate& c, const uint8_t direction, const bool crossing)
+    {
+        const auto t = grid[c];
+        if (t == edge_tile::EMPTY)
+        {
+            return true;
+        }
+        // the wire runs from north-west to south-east if it steps north-west or south-east
+        const auto north_west_to_south_east = upward == (direction == 0);
+        return crossing && t == (north_west_to_south_east ? edge_tile::RISING : edge_tile::FALLING);
+    };
+
+    constexpr auto unreachable = std::numeric_limits<int64_t>::max();
+    // per row and column, the smallest sum of distances from the column of `start`, and the column of the row before
+    std::vector<std::vector<std::pair<int64_t, int32_t>>> table(
+        static_cast<std::size_t>(rows) + 1, std::vector<std::pair<int64_t, int32_t>>(span, {unreachable, 0}));
+    const auto at               = [first](const int32_t x) { return static_cast<std::size_t>(x - first); };
+    table[0][at(start.x)].first = 0;
+
+    for (int32_t row = 0; row < rows; ++row)
+    {
+        const auto y = upward ? start.y - row : start.y + row;
+        for (auto x = first; x <= last; ++x)
+        {
+            const auto cost = table[static_cast<std::size_t>(row)][at(x)].first;
+            if (cost == unreachable)
+            {
+                continue;
+            }
+            for (uint8_t direction = 0; direction < 2; ++direction)
+            {
+                const auto next = step(coordinate{x, y}, direction);
+                if (!next || next->x < first || next->x > last || !passable(*next, direction, row + 1 < rows))
+                {
+                    continue;
+                }
+                auto&      n         = table[static_cast<std::size_t>(row) + 1][at(next->x)];
+                const auto next_cost = cost + std::abs(static_cast<int64_t>(next->x) - start.x);
+                if (next_cost < n.first)
+                {
+                    n = {next_cost, x};
+                }
+            }
+        }
+    }
+
+    const auto& edge = table[static_cast<std::size_t>(rows)];
+    const auto  best = std::ranges::min_element(edge, {}, [](const auto& e) { return e.first; });
+    if (best->first == unreachable)
+    {
+        return std::nullopt;
+    }
+
+    std::vector<coordinate> tiles(static_cast<std::size_t>(rows));
+    auto                    x = first + static_cast<int32_t>(std::distance(edge.cbegin(), best));
+    for (auto row = rows; row > 0; --row)
+    {
+        tiles[static_cast<std::size_t>(row) - 1] = coordinate{x, upward ? start.y - row : start.y + row};
+        x                                        = table[static_cast<std::size_t>(row)][at(x)].second;
+    }
+
+    return tiles;
+}
 
 }  // namespace detail
 
 /**
  * Closes the feedback loops of a layout whose network was opened by `open_registers`. For every register, the primary
  * output that receives the register input and the primary input that carries the register output become wires, and a
- * return wire connects them around the outside of the layout. The other primary inputs and outputs remain.
+ * return wire connects them around the outside of the layout. The other primary inputs and outputs remain, and those in
+ * the top and the bottom row of `lyt` move to the top and the bottom row of the enlarged layout.
  *
  * A return wire leaves the bottom row diagonally towards its side of the layout, rises beside the layout, and enters
  * the top row diagonally from the same side. The return wires of the registers whose pins lie furthest left run around
@@ -347,16 +512,23 @@ struct return_lane
  * longer too, so `close_registers` adds meanders until every loop can reach the length of the longest one, rounded up
  * to a multiple of the number of clock phases.
  *
+ * The wires of the moved primary inputs and outputs keep close to their columns. They cross a return wire where both
+ * wires run straight along opposite diagonals, as the crossing tile of the Bestagon library requires, and use empty
+ * tiles otherwise. All primary inputs move up by the same number of rows, a multiple of the clocking scheme's period,
+ * so each register's reset value enters its loop at `reset_tile`, as many tiles before the register output: the
+ * register value of a clock cycle then meets the primary inputs of that cycle. The primary outputs take the same number
+ * of rows longer to arrive.
+ *
  * @param lyt Row-clocked hexagonal layout with pointy-top tiles, e.g., from `hexagonalization` with extended input and
  * output pins. Every register output pin must lie in the top row and every register input pin in the bottom row.
  * @param registers The register pairs that `open_registers` returned for the layout's network.
  * @param ps Parameters.
  * @return The layout with closed loops and one entry per register.
  * @throws std::invalid_argument If `ps.spacing` is 0, the layout is not row-clocked with pointy-top tiles, a register
- * pin is missing or not in its outer row, or the register input and output pins do not lie in the same order from left
- * to right, so that the return wires would cross.
+ * pin is missing or not in its outer row, a primary output is not driven, or the register input and output pins do not
+ * lie in the same order from left to right, so that the return wires would cross.
  * @throws std::logic_error If a return wire collides with another object or misses its length, which the construction
- * rules out.
+ * rules out, or if the wire of a primary input or output finds no way to the edge of the layout.
  */
 [[nodiscard]] inline closed_layout close_registers(const layouts::hexagonal_gate_layout&          lyt,
                                                    const std::vector<synthesis::opened_register>& registers,
@@ -800,14 +972,179 @@ struct return_lane
             out.connect(entry, port);
         }
 
+        // the primary inputs move up to the top row, so the reset value enters as many tiles before the output tile
+        const auto lead = static_cast<std::size_t>(output_tile.y);
+        if (lead == 0 || lead > lane.tiles.size())
+        {
+            throw std::logic_error(
+                fmt::format("the return wire of register '{}' does not reach the top row", r.pi_name));
+        }
+
         result.registers.push_back({
             .name        = r.pi_name,
             .info        = r.info,
             .input_tile  = input_tile,
             .output_tile = output_tile,
+            .reset_tile  = lane.tiles[lane.tiles.size() - lead],
             .return_wire = lane.tiles,
             .loop_length = loop_length(lane),
         });
+    }
+
+    // the remaining primary inputs in the top row and outputs in the bottom row of `lyt` get wires to the edge, which
+    // cross the return wires around them
+    detail::edge_grid grid{
+        .width = static_cast<int32_t>(out.width()),
+        .tiles = std::vector<detail::edge_tile>(static_cast<std::size_t>(out.width()) * out.height(),
+                                                detail::edge_tile::EMPTY),
+    };
+    out.foreach_object([&grid, &out](const auto& id) { grid[out.get_tile(id)] = detail::edge_tile::BLOCKED; });
+    for (const auto& r : result.registers)
+    {
+        for (std::size_t j = 0; j < r.return_wire.size(); ++j)
+        {
+            const auto& t    = r.return_wire[j];
+            const auto  from = j == 0 ? r.input_tile : r.return_wire[j - 1];
+            const auto  to   = j + 1 == r.return_wire.size() ? r.output_tile : r.return_wire[j + 1];
+            if (out.north_east(t) == from && out.south_west(t) == to)
+            {
+                grid[t] = detail::edge_tile::RISING;
+            }
+            else if (out.north_west(t) == from && out.south_east(t) == to)
+            {
+                grid[t] = detail::edge_tile::FALLING;
+            }
+        }
+    }
+
+    // each wire searches a window that grows with the number of return wires it crosses, so for a word of delay-line
+    // cells, whose return wires enclose all pins, the wires take time cubic in the number of registers (16 s for 256);
+    // a straight walk that searches only where it gets stuck would take quadratic time
+    const auto extend = [&](const layouts::layout_object_id id, const bool upward)
+    {
+        const auto start = out.get_tile(id);
+
+        std::optional<std::vector<coordinate>> path{};
+        for (int32_t window = 8; !path; window *= 2)
+        {
+            path = detail::route_to_edge(out, grid, start, upward, window);
+            if (!path && std::cmp_greater(window, out.width()))
+            {
+                throw std::logic_error(fmt::format("the primary {} '{}' has no wire to the edge of the layout",
+                                                   upward ? "input" : "output", out.get_name(id)));
+            }
+        }
+        if (path->empty())
+        {
+            return;
+        }
+        // a wire on a return wire lies on the crossing layer
+        const auto place = [&grid](const coordinate& c)
+        { return coordinate{c.x, c.y, grid[c] == detail::edge_tile::EMPTY ? 0 : 1}; };
+
+        auto       clock       = out.get_clock_number(start);
+        const auto check_clock = [&](const coordinate& c, const bool towards_start)
+        {
+            const auto expected =
+                static_cast<decltype(clock)>(towards_start ? (clock + 1) % phases : (clock + phases - 1) % phases);
+            if (out.get_clock_number(c) != expected)
+            {
+                throw std::logic_error(fmt::format("the wire of the primary {} '{}' is out of phase at ({},{})",
+                                                   upward ? "input" : "output", out.get_name(id), c.x, c.y));
+            }
+            clock = expected;
+        };
+
+        if (upward)
+        {
+            std::vector<layouts::layout_input_port> sinks{};
+            out.foreach_sink(id, [&sinks](const auto& port) { sinks.push_back(port); });
+
+            for (const auto& c : *path)
+            {
+                check_clock(c, false);
+            }
+            out.move_object(id, path->back());
+            auto previous = id;
+            for (auto it = std::next(path->crbegin()); it != path->crend(); ++it)
+            {
+                previous = out.create_buf(previous, place(*it));
+            }
+            previous = out.create_buf(previous, start);
+            for (const auto& port : sinks)
+            {
+                out.connect(previous, port);
+            }
+        }
+        else
+        {
+            const auto driver = out.source({.object = id, .index = 0});
+            if (!driver)
+            {
+                throw std::invalid_argument(fmt::format("the primary output '{}' is not driven", out.get_name(id)));
+            }
+
+            for (const auto& c : *path)
+            {
+                check_clock(c, true);
+            }
+            out.move_object(id, path->back());
+            auto previous = out.create_buf(*driver, start);
+            for (auto it = path->cbegin(); it != std::prev(path->cend()); ++it)
+            {
+                previous = out.create_buf(previous, place(*it));
+            }
+            out.connect(previous, {.object = id, .index = 0});
+        }
+
+        for (const auto& c : *path)
+        {
+            grid[c] = detail::edge_tile::BLOCKED;
+        }
+    };
+
+    // crossing a return wire moves a wire towards the middle between the pins of the left and the right return wires,
+    // so the pins furthest from that middle route first, and each wire finds room on the side towards which it moves
+    const auto in_row = [&](const bool inputs, const int32_t row)
+    {
+        const auto pin_x = [&](const std::size_t i)
+        {
+            const auto& r = result.registers[by_input[i]];
+            return static_cast<int64_t>(inputs ? r.output_tile.x : r.input_tile.x);
+        };
+        const auto span  = 2 * static_cast<int64_t>(out.width());
+        const auto right = best_k < registers.size() ? pin_x(best_k) : pin_x(best_k - 1) + span;
+        const auto left  = best_k > 0 ? pin_x(best_k - 1) : right - span;
+        // twice the distance from the middle
+        const auto distance = [&](const layouts::layout_object_id id)
+        { return std::abs((2 * static_cast<int64_t>(out.get_tile(id).x)) - left - right); };
+
+        std::vector<layouts::layout_object_id> found{};
+        const auto                             count = inputs ? out.num_pis() : out.num_pos();
+        for (auto i = 0u; i < count; ++i)
+        {
+            const auto id = inputs ? out.pi_at(i) : out.po_at(i);
+            if (out.get_tile(id).y == row)
+            {
+                found.push_back(id);
+            }
+        }
+        std::ranges::sort(found,
+                          [&](const auto& a, const auto& b)
+                          {
+                              const auto da = distance(a);
+                              const auto db = distance(b);
+                              return da != db ? da > db : out.get_tile(a).x < out.get_tile(b).x;
+                          });
+        return found;
+    };
+    for (const auto& id : in_row(true, shift_y))
+    {
+        extend(id, true);
+    }
+    for (const auto& id : in_row(false, shift_y + height - 1))
+    {
+        extend(id, false);
     }
 
     return result;
