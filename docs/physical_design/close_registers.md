@@ -10,8 +10,12 @@ together; inner return wires get meanders. A loop of `n` phases holds `n / 4` va
 
 Return wires run diagonally where other wires cross them and zigzag between two rows elsewhere, which takes two tiles
 per column instead of four. The remaining primary inputs and outputs move to the top and the bottom row and cross the
-return wires on Bestagon's crossing tile. Each closed register reports a `reset_tile` on its loop where the reset value
-enters, so that the register value of a clock cycle meets the inputs of that cycle.
+return wires on Bestagon's crossing tile.
+
+The next inputs of a computation are due exactly `n / 4` clock cycles after the previous ones. The layout accepts new
+inputs in every clock cycle and thus runs `n / 4` independent computations in turns. Pass the closed registers to
+`critical_path_length_and_throughput` to obtain this number. Loops hold undefined values at power-up, so the circuit
+has to set its registers itself, for example with a `load` input.
 
 The input layout is row-clocked with pointy-top tiles and has all register pins in its outer rows, as
 `hexagonalization` produces with extended input and output pins. The return wires need tiles that the Bestagon gate

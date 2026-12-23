@@ -16,7 +16,11 @@
 :members:
 ```
 
-```{doxygenfunction} fiction::verification::critical_path_length_and_throughput
+```{doxygenfunction} fiction::verification::critical_path_length_and_throughput(const fiction::layouts::gate_layout<Geometry>& lyt)
+
+```
+
+```{doxygenfunction} fiction::verification::critical_path_length_and_throughput(const fiction::layouts::gate_layout<Geometry>& lyt, const std::vector<Register>& registers)
 
 ```
 

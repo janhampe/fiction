@@ -15,6 +15,7 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "utils/blueprints/layout_blueprints.hpp"
 
@@ -26,6 +27,7 @@
 
 #include <cstdint>
 #include <stdexcept>
+#include <vector>
 
 using namespace fiction;
 using namespace fiction::layouts;
@@ -125,6 +127,139 @@ TEST_CASE("Timing rejects required holes and cycles without rejecting dangling o
     CHECK_THROWS_AS(critical_path_length_and_throughput(lyt), std::invalid_argument);
     lyt.connect(po, {wire, 0});
     CHECK_THROWS_AS(critical_path_length_and_throughput(lyt), std::invalid_argument);
+}
+
+/**
+ * @brief A register for the analysis of layouts with feedback loops.
+ */
+struct test_register
+{
+    /** @brief Tile where the register's value enters the logic. */
+    layout_base::coordinate output_tile;
+    /** @brief Number of tiles in the loop. */
+    uint32_t loop_length{0};
+};
+
+/**
+ * @brief Appends wires in one row.
+ * @param lyt Layout to extend.
+ * @param signal Driver of the first wire.
+ * @param start Tile of the first wire.
+ * @param count Number of wires.
+ * @return The last wire.
+ */
+layout_object_id append_wires(gate_layout<cartesian_layout>& lyt, layout_object_id signal,
+                              const layout_base::coordinate& start, const int32_t count)
+{
+    for (auto i = 0; i < count; ++i)
+    {
+        signal = lyt.create_buf(signal, {start.x + i, start.y});
+    }
+    return signal;
+}
+
+TEST_CASE("Throughput of a feedback loop is the reciprocal of its delay", "[throughput][registers]")
+{
+    // q' = in OR q in a loop of eight tiles: the register output, the gate, and six wires
+    gate_layout<cartesian_layout> lyt{{1, 1}};
+    const auto                    pi     = lyt.create_pi("in", {0, 0});
+    const auto                    output = lyt.create_buf({0, 1});
+    const auto                    gate   = lyt.create_or(pi, output, {1, 0});
+    lyt.create_po(gate, "out", {2, 0});
+    lyt.connect(append_wires(lyt, gate, {1, 1}, 6), {.object = output, .index = 0});
+
+    // without the register, the loop is a combinational cycle
+    CHECK_THROWS_AS(critical_path_length_and_throughput(lyt), std::invalid_argument);
+
+    const auto result =
+        critical_path_length_and_throughput(lyt, std::vector<test_register>{{.output_tile = {0, 1}, .loop_length = 8}});
+    CHECK(result.critical_path_length == 8);
+    CHECK(result.throughput == 2);
+
+    SECTION("unsuitable registers")
+    {
+        const auto tile = GENERATE(layout_base::coordinate{5, 5},   // no object
+                                   layout_base::coordinate{0, 0});  // not a wire
+        CHECK_THROWS_AS(critical_path_length_and_throughput(
+                            lyt, std::vector<test_register>{{.output_tile = tile, .loop_length = 8}}),
+                        std::invalid_argument);
+    }
+
+    SECTION("wrong loop length")
+    {
+        const auto length = GENERATE(0u, 4u, 12u);
+        CHECK_THROWS_AS(critical_path_length_and_throughput(
+                            lyt, std::vector<test_register>{{.output_tile = {0, 1}, .loop_length = length}}),
+                        std::invalid_argument);
+    }
+
+    SECTION("loops of different lengths")
+    {
+        // a second register, which shares no gate with the first
+        const auto second = append_wires(lyt, lyt.create_pi("in2", {0, 2}), {1, 2}, 4);
+        lyt.create_po(second, "out2", {5, 2});
+
+        const auto                       length = GENERATE(4u, 8u);
+        const std::vector<test_register> registers{
+            {.output_tile = {0, 1}, .loop_length = 8},
+            {.output_tile = {4, 2}, .loop_length = length},
+        };
+        if (length == 8u)
+        {
+            CHECK(critical_path_length_and_throughput(lyt, registers).throughput == 2);
+        }
+        else
+        {
+            CHECK_THROWS_AS(critical_path_length_and_throughput(lyt, registers), std::invalid_argument);
+        }
+    }
+}
+
+TEST_CASE("Throughput rejects feedback loops of partial clock cycles", "[throughput][registers]")
+{
+    // q' = NOT q in a loop of six tiles
+    gate_layout<cartesian_layout> lyt{{1, 1}};
+    const auto                    output = lyt.create_buf({0, 1});
+    const auto                    gate   = lyt.create_not(output, {1, 0});
+    lyt.create_po(output, "out", {2, 0});
+    lyt.connect(append_wires(lyt, gate, {1, 1}, 4), {.object = output, .index = 0});
+
+    CHECK_THROWS_AS(
+        critical_path_length_and_throughput(lyt, std::vector<test_register>{{.output_tile = {0, 1}, .loop_length = 6}}),
+        std::invalid_argument);
+}
+
+TEST_CASE("Throughput accounts for registers without a cycle", "[throughput][registers]")
+{
+    // out = in AND q, q' = in, with `wires` tiles between the primary input and the register output
+    const auto wires = GENERATE(7, 6);
+
+    gate_layout<cartesian_layout> lyt{{1, 1}};
+    const auto                    pi     = lyt.create_pi("in", {0, 0});
+    const auto                    output = append_wires(lyt, pi, {0, 1}, wires + 1);
+    lyt.create_po(lyt.create_and(pi, output, {1, 0}), "out", {2, 0});
+
+    const std::vector<test_register> registers{{.output_tile = {wires, 1}, .loop_length = 8}};
+
+    if (wires == 7)
+    {
+        // both inputs of the gate belong to one step, although they were applied two clock cycles apart
+        CHECK(critical_path_length_and_throughput(lyt, registers).throughput == 2);
+        CHECK(critical_path_length_and_throughput(lyt).throughput == 3);
+    }
+    else
+    {
+        CHECK_THROWS_AS(critical_path_length_and_throughput(lyt, registers), std::invalid_argument);
+    }
+}
+
+TEST_CASE("Throughput without registers equals the combinational one", "[throughput][registers]")
+{
+    const auto lyt    = blueprints::unbalanced_and_layout<cartesian_gate_layout>();
+    const auto result = critical_path_length_and_throughput(lyt, std::vector<test_register>{});
+
+    CHECK(result.critical_path_length == 6);
+    CHECK(result.throughput == 2);
 }
 
 TEST_CASE("Critical path analysis handles long routes", "[throughput]")

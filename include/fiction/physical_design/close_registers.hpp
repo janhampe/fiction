@@ -81,17 +81,12 @@ struct closed_register
      */
     layouts::layout_base::coordinate output_tile;
     /**
-     * Tile of the return wire where the reset value enters the loop, as many tiles before `output_tile` as the layout
-     * has rows above it, so that the register value of a clock cycle meets the primary inputs of that cycle.
-     */
-    layouts::layout_base::coordinate reset_tile;
-    /**
      * Tiles of the return wire from `input_tile` to `output_tile`, both excluded, in signal order.
      */
     std::vector<layouts::layout_base::coordinate> return_wire;
     /**
      * Number of tiles in the loop, which equals its delay in clock phases. The loop holds `loop_length / num_clocks()`
-     * values at once.
+     * values at once, and the next inputs of a computation are due that many clock cycles after the previous ones.
      */
     uint32_t loop_length{0};
 };
@@ -1017,20 +1012,11 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
             out.connect(entry, port);
         }
 
-        // the primary inputs move up to the top row, so the reset value enters as many tiles before the output tile
-        const auto lead = static_cast<std::size_t>(output_tile.y);
-        if (lead == 0 || lead > lane.tiles.size())
-        {
-            throw std::logic_error(
-                fmt::format("the return wire of register '{}' does not reach the top row", r.pi_name));
-        }
-
         result.registers.push_back({
             .name        = r.pi_name,
             .info        = r.info,
             .input_tile  = input_tile,
             .output_tile = output_tile,
-            .reset_tile  = lane.tiles[lane.tiles.size() - lead],
             .return_wire = lane.tiles,
             .loop_length = loop_length(lane),
         });

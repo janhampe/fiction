@@ -34,6 +34,7 @@
 #include <fiction/physical_design/orthogonal.hpp>
 #include <fiction/synthesis/open_registers.hpp>
 #include <fiction/types.hpp>
+#include <fiction/verification/critical_path_length_and_throughput.hpp>
 #include <fiction/verification/design_rule_violations.hpp>
 
 #include <fmt/format.h>
@@ -300,11 +301,6 @@ void check_return_wires(const closed_layout& closed)
         REQUIRE(src.has_value());
         const auto input = *src;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
         CHECK(lyt.get_tile(input) == r.input_tile);
-
-        // the reset value enters as many tiles before the output tile as the layout has rows above the output tile
-        const auto lead = static_cast<std::size_t>(r.output_tile.y);
-        REQUIRE(lead <= r.return_wire.size());
-        CHECK(r.reset_tile == r.return_wire[r.return_wire.size() - lead]);
     }
 }
 
@@ -318,13 +314,18 @@ void check_sequential_function(const Ntk& source, const closed_layout& closed)
 
     REQUIRE(!closed.registers.empty());
     const auto values = closed.registers[0].loop_length / lyt.num_clocks();
+    CHECK(verification::critical_path_length_and_throughput(lyt, closed.registers).throughput == values);
 
     std::vector<test::loop_entry> loops{};
     for (const auto& r : closed.registers)
     {
         REQUIRE(r.loop_length == closed.registers[0].loop_length);
 
-        const auto entry = lyt.find_object(r.reset_tile);
+        // the primary inputs start in the top row, so the initial value starts as many tiles before the output tile
+        const auto lead = static_cast<std::size_t>(r.output_tile.y);
+        REQUIRE(lead > 0u);
+        REQUIRE(lead <= r.return_wire.size());
+        const auto entry = lyt.find_object(r.return_wire[r.return_wire.size() - lead]);
         REQUIRE(entry.has_value());
         loops.push_back({
             .object = *entry,  // NOLINT(bugprone-unchecked-optional-access): REQUIRE checks presence.
