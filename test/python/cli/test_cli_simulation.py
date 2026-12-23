@@ -18,13 +18,12 @@ import pytest
 from mnt.fiction.cli.registry import REGISTRY
 from mnt.fiction.cli.stores import CellEntry
 from mnt.pyfiction.sidb import sidb_layout
-from mnt.pyfiction.sidb.simulation import engines, sidb_simulation_engine
+from mnt.pyfiction.sidb.simulation import engines, sidb_simulation_engine, sweep_parameter
 from mnt.pyfiction.sidb.simulation.logic import (
     operational_condition,
     operational_domain_grid_search,
     operational_domain_value_range,
     operational_status,
-    sweep_parameter,
 )
 
 if TYPE_CHECKING:
@@ -45,17 +44,6 @@ def or_gate(shell: Shell, resource: Callable[[str], str]) -> Shell:
     return shell
 
 
-@pytest.fixture
-def xor_gate(shell: Shell, resource: Callable[[str], str]) -> Shell:
-    """A shell holding a Bestagon XOR gate and the XOR truth table.
-
-    Returns:
-        The shell.
-    """
-    shell.ok(f'read "{resource("hex_21_inputsdbp_xor_v1.sqd")}"; tt -t 0110')
-    return shell
-
-
 @pytest.mark.parametrize("engine", ["quickexact", "quicksim", "clustercomplete"])
 def test_ground_state_engines(or_gate: Shell, engine: str) -> None:
     if engine == "clustercomplete" and not hasattr(engines, "clustercomplete"):
@@ -63,7 +51,7 @@ def test_ground_state_engines(or_gate: Shell, engine: str) -> None:
     or_gate.ok(f"{engine} -e 5.6 -l 5 -m -0.28")
     entry = or_gate.session.cell_layouts.current()
     assert entry.result is not None
-    assert entry.engine
+    assert entry.engine not in (None, "")
     simulation = or_gate.session.log[-1]["result"]["cell_layout"]["simulation"]
     assert simulation["stable_states"] >= 1
     assert simulation["ground_state_energy_ev"] is not None

@@ -2,11 +2,13 @@
 #
 #     uvx prek run -a
 #
-# To install pre-commit hooks that run every time you commit:
+# To install or update prek and set up hooks for commits:
 #
-#     uv tool install prek
+#     uv tool install --upgrade prek
 #     prek install
 #
+
+minimum_prek_version: "0.6.0"
 
 ci:
   autoupdate_commit_msg: "⬆️ Bump pre-commit hooks"
@@ -17,7 +19,7 @@ ci:
 # The fourth copy of this list. The others are `path_filters:` in `.coderabbit.yaml`, the
 # `ignore:` input of cpp-linter-action in `.github/workflows/cpp-linter.yml`, and `exclude`
 # in `.license-tools-config.json`, which is JSON and cannot say so itself. Keep them in sync
-exclude: "^vendors/|^benchmarks/|bindings/include/pyfiction/pybind11_mkdoc_docstrings.hpp"
+exclude: "^vendors/|^benchmarks/"
 
 # `prek` runs hooks that share a `priority` concurrently and ascends from there; an unset
 # `priority` falls back to file order, which is fully serial. The tiers below are therefore
@@ -30,7 +32,8 @@ exclude: "^vendors/|^benchmarks/|bindings/include/pyfiction/pybind11_mkdoc_docst
 #         the same file at the same time and lose one of the two edits
 #   6     the language and configuration formatters. These share a tier because their file
 #         types are disjoint
-#   7-9   the hooks that must observe the formatters' result
+#   7-9   the hooks that must observe the formatters' result, including cmakefmt reading
+#         its YAML configuration after Prettier
 #
 # Do not collapse tiers 1-5 to win back the wall clock; those hooks are cheap, and the
 # concurrency that matters is already in tiers 0 and 6. `require_serial` is not a substitute:
@@ -73,11 +76,13 @@ repos:
         priority: 0
       - id: end-of-file-fixer
         priority: 1
+        stage_fixed: true
       - id: mixed-line-ending
         args: ["--fix=lf"]
         priority: 2
       - id: trailing-whitespace
         priority: 3
+        stage_fixed: true
 
   # Handle unwanted unicode characters
   - repo: https://github.com/sirosen/texthooks
@@ -90,7 +95,7 @@ repos:
 
   # Format and lint documentation with MyST support.
   - repo: https://github.com/rvben/rumdl-pre-commit
-    rev: v0.3.3
+    rev: v0.4.2
     hooks:
       - id: rumdl
         files: ^docs/.*\.md$
@@ -103,7 +108,7 @@ repos:
 
   # Format the publication bibliography.
   - repo: https://github.com/FlamingTempura/bibtex-tidy
-    rev: v1.14.0
+    rev: v1.16.1
     hooks:
       - id: bibtex-tidy
         args:
@@ -120,19 +125,21 @@ repos:
           ]
         priority: 6
 
-  # CMake format and lint the CMakeLists.txt files
-  - repo: https://github.com/cheshirekow/cmake-format-precommit
-    rev: v0.6.13
+  # Use cmakefmt's official wheel so pre-commit.ci need not build it with its system Rust.
+  - repo: local
     hooks:
-      - id: cmake-format
-        additional_dependencies: [pyyaml]
+      - id: cmakefmt-fix
+        name: cmakefmt (fix)
+        entry: cmakefmt --in-place
+        language: python
+        additional_dependencies: [cmakefmt==2.4.0]
         types: [file]
         files: (\.cmake|CMakeLists.txt)(.in)?$
-        priority: 6
+        priority: 7
 
   # clang-format the C++ part of the code base
   - repo: https://github.com/pre-commit/mirrors-clang-format
-    rev: v23.1.5
+    rev: v23.1.8
     hooks:
       - id: clang-format
         types_or: [c++, c]
@@ -141,24 +148,41 @@ repos:
 
   # Format pyproject.toml
   - repo: https://github.com/tox-dev/pyproject-fmt
-    rev: v2.30.6
+    rev: v2.31.6
     hooks:
       - id: pyproject-fmt
         priority: 6
 
   # Ensure uv lock file is up-to-date
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: 0.13.7
+    rev: 0.13.17
     hooks:
       - id: uv-lock
         priority: 0
 
   # Python linting using ruff
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.4
+    rev: v0.17.7
     hooks:
       - id: ruff-format
+        exclude: ^docs/.*\.md$
         priority: 6
+      - id: ruff-format
+        # Ruff's Markdown formatter skips MyST code cells.
+        alias: ruff-format-docs
+        entry: doccmd
+        additional_dependencies: [doccmd==2026.9.16.1]
+        args:
+          - --language=python
+          - --language=ipython3
+          - --temporary-file-extension=.py
+          - --no-pad-file
+          - --no-pad-groups
+          - --command=ruff format
+        name: Ruff format documentation examples
+        files: ^docs/
+        types_or: [markdown]
+        priority: 7
       - id: ruff-check
         require_serial: true
         # ruff lints `pyproject.toml`, where the rule selectors live, and skips every other TOML
@@ -191,16 +215,17 @@ repos:
   # Check Python types with ty. `--no-install-project` installs the runtime dependencies the
   # shell imports without compiling the extension, and the `docs` group resolves the imports of
   # `docs/conf.py` and its Sphinx extension
+  # If ty applies a fix, rerun the hooks so Ruff formats and checks the updated code.
   - repo: https://github.com/astral-sh/ty-pre-commit
-    rev: v0.0.100
+    rev: v1.5.0
     hooks:
       - id: ty
-        args: [--no-install-project, --group, docs]
+        args: [--fix, --no-install-project, --group, docs, --extra, plot]
         priority: 9
 
   # Format configuration files with prettier
   - repo: https://github.com/rbubley/mirrors-prettier
-    rev: v3.10.1
+    rev: v3.10.3
     hooks:
       - id: prettier
         types_or: [yaml, markdown, html, css, scss, javascript, json]
@@ -209,7 +234,7 @@ repos:
 
   # Check JSON schemata
   - repo: https://github.com/python-jsonschema/check-jsonschema
-    rev: 0.39.0
+    rev: 0.40.0
     hooks:
       - id: check-codecov
         priority: 0
@@ -223,7 +248,7 @@ repos:
 
   # Check the pyproject.toml file
   - repo: https://github.com/henryiii/validate-pyproject-schema-store
-    rev: 2026.11.10
+    rev: 2026.12.15
     hooks:
       - id: validate-pyproject
         priority: 0

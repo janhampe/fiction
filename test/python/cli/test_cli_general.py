@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import stat
@@ -44,6 +45,21 @@ def test_help_lists_every_category(shell: Shell) -> None:
 def test_help_of_a_command(shell: Shell) -> None:
     assert "usage: read" in shell.ok("help read")
     assert "unknown command" in shell.fails("help frobnicate")
+
+
+def test_help_uses_an_explicit_formatter() -> None:
+    """Match the interpreter's argparse formatter support."""
+    parser = REGISTRY["read"].parser
+    formatter = argparse.HelpFormatter("custom-read")
+    if sys.version_info < (3, 15):
+        with pytest.raises(TypeError, match=r"requires Python 3\.15"):
+            parser.format_help(formatter=formatter)
+        return
+
+    output = parser.format_help(formatter=formatter)
+    assert "usage: custom-read" in output
+    assert "Restrictions:" in output
+    assert "Example:" in output
 
 
 def test_version(shell: Shell) -> None:
@@ -215,7 +231,7 @@ def test_show_uses_the_shell_association_on_windows(
     The branch is forced here rather than skipped off Windows, so that every run covers it.
     """
     opened: list[Path] = []
-    monkeypatch.setattr("mnt.fiction.cli.drawing.sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr("mnt.fiction.cli.output.sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr("os.startfile", opened.append, raising=False)
     started: list[list[str]] = []
     monkeypatch.setattr("mnt.fiction.cli.drawing.subprocess.Popen", lambda command, **_: started.append(command))

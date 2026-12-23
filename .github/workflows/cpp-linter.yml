@@ -41,7 +41,7 @@ jobs:
           timeout 10m sudo -E apt-get install -yq -o Acquire::Retries=3 cmake python3-dev
 
       - name: Install nanobind
-        # the ci-tidy preset builds the Python bindings, which need nanobind's CMake package
+        # The lint preset configures the Python bindings, which need nanobind's CMake package
         # config discoverable via `python -m nanobind --cmake_dir` (see
         # bindings/CMakeLists.txt); unlike the previous pybind11-based bindings,
         # this isn't fetched by CMake and must be pip-installed ahead of time
@@ -58,23 +58,20 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate compilation database
-        # `ci-tidy` keeps unity builds off on purpose: Clang-Tidy needs one entry per
+        # `lint` keeps unity builds off on purpose: Clang-Tidy needs one entry per
         # translation unit, and a unity build collapses them
-        run: cmake -S . --preset ci-tidy
+        run: cmake -S . --preset lint
 
       - name: Run clang-tidy
-        id: linter
-        uses: cpp-linter/cpp-linter-action@774040af57f011a5fc47911f08ff0c3059d1835a # v2.24.0
+        uses: cpp-linter/cpp-linter-action@97a1ed58571970511a97a4de9201a5c62cdc63ce # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           style: ""
           tidy-checks: ""
-          database: "build-ci-tidy"
+          database: "build-lint"
           step-summary: true
           thread-comments: ${{ ((github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork) && 'update') || 'false' }}
-          ignore: "build-*|libs/*|vendors/*|docs/*|benchmarks/*|bindings/include/pyfiction/pybind11_mkdoc_docstrings.hpp|bindings/include/pyfiction/documentation.hpp"
+          ignore: "build-*|libs/*|vendors/*|docs/*|benchmarks/*"
           version: "21"
-
-      - if: steps.linter.outputs.checks-failed > 0
-        run: exit 1
+          strict: true

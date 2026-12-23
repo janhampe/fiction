@@ -6,25 +6,9 @@
 into stores, runs the design, verification, and simulation algorithms on them, and writes the results to files.
 Every command also accepts `-h` for its full list of options.
 
-## Installation
-
-The shell ships with the Python package:
-
-```console
-$ pip install mnt.pyfiction
-$ fiction
-```
-
-`python -m mnt.fiction.cli` starts the same shell. The `mnt.pyfiction` distribution contains both the
-bindings and the `mnt.fiction.cli` module; the executable is named `fiction`.
-
-From a local checkout, `uv run fiction` builds and installs the project as needed, then starts the shell.
-After installation, `uv run --no-sync fiction` reuses the environment. To build and run an isolated copy,
-use `uvx --from . fiction`. To run a wheel you already built, use
-`uvx --from path/to/mnt_pyfiction-<version>-<tags>.whl fiction`.
-Source builds require the {ref}`build dependencies <python-bindings>`.
-The `--from` option selects the package that provides the `fiction` executable, as described in
-[uv's tool documentation](https://docs.astral.sh/uv/guides/tools/#commands-with-different-package-names). The {ref}`Docker image <cli-docker>` starts it as well.
+See {ref}`Getting Started <development-cli>` for launch options.
+Use `fiction --help` to list the entry points, `fiction repl` to start the shell explicitly,
+or {ref}`fiction opdom <opdom-plots>` to work directly with an SQD file.
 
 ## The shell
 
@@ -39,7 +23,8 @@ paths. The command history persists in `~/.fiction_history` between sessions; an
 history, not the shell. The line below the prompt shows how many elements each store holds and which one is
 active.
 
-`fiction --version` prints the version and exits. [aigverse](https://github.com/marcelwa/aigverse), which `aig`,
+Pass `--version` to `fiction` to print the version and exit, for example with `fiction --version`.
+[aigverse](https://github.com/marcelwa/aigverse), which `aig`,
 `abc`, `generate`, and the `.aag` and `.pla` readers need, comes with the package. The one piece that
 does not is an external ABC, which {ref}`abc <abc-cli>` needs. Informational output goes to standard output and
 every error to standard error, so `fiction -c '...' > out.txt` still shows what failed.
@@ -55,7 +40,7 @@ commands, `gates`, `random`, `tt`, and `area` have no progress display. Readers 
 retain a spinner because their work has no known total. Quiet mode and nonterminal output disable progress;
 the transient display disappears on completion, interruption, or failure.
 
-Each command uses one row, including parallel executions. Counts combine all workers: `quicksim` reports
+During computation each command uses one row, including parallel executions. Counts combine all workers: `quicksim` reports
 iterations, `opdom` reports fixed samples or dynamic point counts, and `clustercomplete` reports compositions.
 `temp` retains its outer phase progress. Nested simulations do not add rows.
 
@@ -403,9 +388,8 @@ It detects whether two or three charge states per SiDB are needed. `-g` applies 
 _ClusterComplete_ is exact as well and scales to layouts with several gates in base 3 by pruning charge
 assignments to clusters of SiDBs in a hierarchy. `--base 2|3` sets the charge states, `-w` and `-o` set the
 witness partitioning limits of the first pruning stage, and `-r` reports its statistics, which indicate the
-complexity of the remaining problem. `--base` defaults to 3 here, the base ClusterComplete is built for, while
-`temp` and `opdom` default to 2. The command requires a build with ALGLIB. `help` identifies unavailable native capabilities; builds without
-ALGLIB or Z3 still import the package and run commands that do not need those solvers.
+complexity of the remaining problem. `--base` defaults to 3 for `clustercomplete` and to 2 for `temp` and `opdom`.
+`clustercomplete` requires {ref}`ALGLIB <alglib-build-dependency>`. `help` indicates which commands are available.
 
 ### QuickSim (`quicksim`)
 
@@ -425,34 +409,102 @@ simulator and `--base 2|3` the charge states.
 
 The operational domain is the set of parameter points at which a gate implements the active truth table, see
 [the paper](https://doi.org/10.1145/3611315.3633246).
-`opdom FILE` computes it for the active SiDB layout and writes it as CSV. The input BDL pairs of the layout are
+`opdom` previews it for the active SiDB layout. Add a filename to save the domain as CSV. The input BDL pairs of the layout are
 assumed to be in the order of the truth table's inputs.
+
+The 2D terminal preview preserves the aspect ratio of the sweep and distinguishes operational,
+non-operational, and unsampled points. For a 3D sweep, the terminal shows the full-domain summary.
+Use `--plot FILE` for a 3D view or CSV to inspect individual samples.
+
+`--preview auto` uses Kitty graphics or SIXEL in supported terminals and text elsewhere, including
+when output is redirected. Set `--preview text`, `--preview kitty`, or `--preview sixel` to choose
+a format explicitly.
+
+The command reports the operational fraction of sampled points and computation time.
+Partial sweeps also show how many grid points were sampled. Use `--log FILE` for full statistics,
+including simulator calls and native parameters. `--quiet` keeps the map, summary, and errors.
 
 The x and y axes sweep `epsilon_r` from 1 to 10 and `lambda_tf` from 1 to 10 in steps of 0.1 by default;
 `-x`, `-y`, and `-z` name the swept parameter of each axis (`epsilon_r`, `lambda_tf`, or `mu_minus`), and
-`--x-min`, `--x-max`, `--x-step` and their `y` and `z` counterparts set the ranges. The z axis is unused unless
-`-z` names a parameter; its default range is -0.5 to -0.1 in steps of 0.025, made for `mu_minus`. Every axis
-needs its own parameter; sweeping one on two axes would produce a degenerate domain and is refused. Changing an
-axis parameter does not change its range, so set the bounds and step to match. Steps must be positive, minima must
-not exceed maxima, and `epsilon_r` and `lambda_tf` minima must be positive.
+`--x-min`, `--x-max`, `--x-step` and their `y` and `z` counterparts set the ranges. The sweep is 2D by default.
+Set `-z` or any z range option to make it 3D. A z range option on its own selects the parameter unused by
+x and y. With the default x and y, this is `mu_minus`, whose default z range is -0.5 to -0.1 in steps of 0.025.
+Each axis must use a distinct parameter. Changing an axis parameter does not change its default range, so
+set the bounds and step to match. Steps must be positive, minima must not exceed maxima, and `epsilon_r`
+and `lambda_tf` minima must be positive.
 
-Grid search evaluates every point. `-r N`, `-f N`, and `-c N` start random sampling, flood fill, and contour
-tracing from `N` random samples instead. The command always sweeps two or three dimensions. Flood fill and contour
-tracing follow the operational region; in three dimensions contour tracing collects the boundary surface. `-s`
-computes the _operational domain sketch_, which judges every point by
-filtering alone instead of by simulation: dramatically faster, never rejecting an operational point, but
-reporting some non-operational points as operational. The sketch implies kink rejection and needs a layout with
-`LOGIC` dots for the filters to enumerate; it pairs best with grid search and random sampling. `-o` writes only
-the operational points, and `--engine` chooses the simulator.
+Grid search (`--algorithm grid_search`) evaluates every point by default. The `random_sampling`,
+`adaptive_sampling`, `flood_fill`, and `contour_tracing` algorithms require `--samples N`. Use `--seed S` to repeat
+sample selection with the same build and deterministic simulation settings. Unless quiet, the command prints a
+randomly drawn seed before simulation. The JSON result records the sampling seed on success. To replay a failed
+quiet run, supply `--seed` in advance. The `grid_search` flag identifies the requested method. An adaptive budget
+covering the grid evaluates every point. Use `--sketch` for filter-only
+analysis on layouts with `LOGIC` dots. Sketch implies kink rejection and reports potentially
+operational points. See {ref}`opdom` for the algorithms and their tradeoffs.
+
+(opdom-plots)=
+
+#### Dedicated command and plots
+
+`fiction opdom INPUT.sqd` reads a layout and takes an explicit specification via `--gate`, `--table`,
+or `--expression`. In the shell, `opdom OUTPUT.csv` uses the active SiDB layout and truth table, which
+the same specification options can override. Each output needs one BDL pair on its own wire.
+Use distinct paths for the log, plots and CSV. If an export shares the log path, the shell skips
+the log to preserve that file. Use `--csv FILE` with the dedicated command.
+
+The terminal preview and CSV export use the base package. For plots, run `uv run --extra plot fiction`
+from a checkout. When launching a {ref}`preview wheel <preview-wheels>` with `uvx`, append `[plot]`
+to the wheel path and quote it, for example `--from 'path/to/wheel.whl[plot]'`.
+
+This command runs from the checkout root. It sweeps the SiQAD OR gate and exports CSV, SVG, and offline HTML.
+
+```bash
+uv run --extra plot fiction opdom test/python/resources/siqad_or_gate.sqd --gate or \
+    --bdl-wire-distance 1.5 --x-min 5 --x-max 7 --x-step 1 --y-min 3 --y-max 6 --y-step 1 \
+    --target 5 3 --operational-fraction percent --csv or.csv --plot or.svg --plot or.html
+```
+
+The 1.5 nm threshold keeps the two BDL inputs separate. The sweep finds 7 of 12 points operational.
+The target `(5, 3)` is operational, and its nearest sampled failure is `(6, 3)`.
+Repeat `--plot` for each output format. The command writes CSV first, then writes plots in the requested
+order and stops at the first export error. Each series draws samples in sweep-axis order.
+In 3D plots, only operational samples are drawn. They use
+the Operational Domain Explorer's purple and red shading based on y and z coordinates. Use
+`--operational-color` to specify a solid color. Set `--azimuth DEGREES` to choose the initial view
+around the z axis, measured from positive x toward positive y. Drag the 3D plot in an HTML export
+to rotate it without a network connection. PNG, SVG, and PDF show a fixed 3D view.
+
+Dense SVG plots embed the sample layer at 144 DPI by default (`--dpi` overrides this) and keep
+the axes and annotations as vector artwork. Use `--show` to open the plots after export.
+Each completed export stays on disk if another export or the viewer fails.
+Run `uv run fiction opdom --help` for sweep, simulator, and plot options.
+
+(sampled-fraction-and-target-distance)=
+
+#### Sampled fraction and target distance
+
+`--operational-fraction percent` or `permille` annotates plots with η, the share of sampled points that
+are operational or, for Sketch, potentially operational. The denominator includes all sampled z slices.
+
+`--target X Y [Z]` takes one coordinate per active axis within the sweep bounds. The terminal and JSON
+log use the domain's 1e-6 coordinate cells to determine whether the target was sampled.
+Distance uses the actual coordinates, so a sampled target can have a small nonzero offset. Plots mark the target, show its signed displacement Δ to
+the nearest sampled failure, and report the Euclidean distance d in unscaled sweep coordinates.
+Target coordinates on the decimal sweep grid use the same floating-point values as the sweep.
+The terminal shows the target and its status, the nearest sampled failure, and a line with both Δ
+and d. Zero displacement components appear as ±0.
+An unsampled target can still have a measured distance. If the sweep found no failure, the log records
+a null distance. See the {ref}`worked API example <nearest-sampled-failure>` for the same measurement.
 
 ## Scripting
 
-`fiction -c "read c17.v; ortho; cell; write_qca c17.qca"` runs a `;`-separated command string and exits. The exit
-status is `1` when a command fails, which stops the string at that command. `fiction -f FLOW` runs the commands
+Pass `-c` to run a `;`-separated command string and exit. From the repository root, run
+`fiction -c "read benchmarks/ISCAS85/c17.v; ortho; cell; write_qca c17.qca"`.
+The exit status is `1` when a command fails, which stops the string at that command. Pass `-f FLOW` to run the commands
 of a file, one line per line, in the same way; a missing file exits with `2`. `quit` ends either without failing,
 leaving the commands after it unrun. `-i` continues into the interactive shell once the commands are done, and
 `-q` suppresses notices and keeps requested results, including `version`, `print`, `store`, `simulate`, `equiv`,
-and `area`.
+`area`, and the `opdom` preview.
 
 Piped standard input runs as a batch stream without constructing an interactive prompt, for example
 `printf 'version\nquit\n' | fiction --quiet` on a POSIX shell. Scripts must use UTF-8; decoding failures identify
@@ -461,7 +513,7 @@ Native calls can defer Python's interrupt until they return; use native timeout 
 Timeouts are positive seconds, rounded up to whole milliseconds. A bounded search that finds no layout reports
 that limit, preserves available statistics, and leaves the store unchanged.
 
-Shell loops turn this into batch runs:
+To export one layout per Verilog file, run this loop from the repository root:
 
 ```bash
 for filepath in benchmarks/TOY/*.v; do
@@ -472,8 +524,8 @@ done
 
 ### Statistics log
 
-`fiction -l LOG.json ...` writes the statistics of every command to a JSON file when the shell ends — the file
-appears once the session closes, not while it runs. It holds a list with one object per command:
+Pass `-l LOG.json` to write the statistics of every command to a JSON file at the end of the session.
+The file holds a list with one object per command:
 
 ```json
 [

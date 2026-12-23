@@ -1,8 +1,8 @@
 # AGENTS.md — documentation
 
 `docs/` is MyST Markdown built by Sphinx, plus Doxygen for the C++ API. Run
-`uvx nox -s docs` for a local preview with live reload, or add `--non-interactive`
-to build and exit. Read the Docs uses the same session for pull request previews.
+`uvx nox -s docs` for a live preview or `uvx nox --non-interactive -s docs` for a
+build that exits. Read the Docs uses the same session for pull request previews.
 
 ## Adding a page
 
@@ -16,17 +16,17 @@ to build and exit. Read the Docs uses the same session for pull request previews
 - Where a feature exists in both C++ and Python, use `{tab-set}` with
   `:sync-group: language` and `{tab-item}` with `:sync: cpp` or `:sync: python`,
   following `technology/sidb/generators/design_gates.md`.
+- Follow [Working on the Documentation](contributing.md#working-on-the-documentation)
+  for executable Python examples, including examples shown in language tabs.
 
 ## Prose
-
-The `Writing` rules in the root `AGENTS.md` apply here in full. In addition:
 
 - Write _fiction_ in italics when referring to the project.
 - Use single backticks for code literals and fenced MyST directives for Sphinx features.
 - Preserve explicit labels and use `{ref}` and `{doc}` roles for internal links.
 - Put Python autodoc directives in `{eval-rst}` fences: Sphinx emits their content
   as reStructuredText. Keep prose and C++ directives in MyST.
-- Use rumdl's MyST-aware checks and run `prek run -a` after editing a page.
+- Use rumdl's MyST-aware checks.
 
 ## Publications
 
@@ -37,34 +37,24 @@ The `Writing` rules in the root `AGENTS.md` apply here in full. In addition:
   publications do not imply that their methods are implemented in the library.
 - Run `prek run bibtex-tidy --all-files` after changing the bibliography.
 
-## The changelog
+## Release documentation
 
-`docs/changelog.md` follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
-Every user-facing change adds a bullet to the `Unreleased` section under `Added`,
-`Changed`, `Fixed`, or `Removed`, matching the existing category order and bullet style.
+Ordinary PRs describe user impact, limitations, and migration steps in the PR
+body. Under "Proposed changelog entries", start each standalone bullet with a
+gitmoji and an imperative verb. Use `Associate with <PR link>` for a follow-up
+or omit the section if no entry is needed.
 
-### Length
+Use one or two sentences per proposed or published entry. Aim for 90 characters
+and keep the text within 350 characters, excluding source and author links.
 
-**One or two sentences per entry.** Aim for 90 characters and treat 350 as the ceiling —
-that is the profile of the `v0.6.12` and earlier releases, and it is the target.
+Maintainers edit [CHANGELOG.md](../CHANGELOG.md) and [UPGRADING.md](../UPGRADING.md)
+during release preparation or on explicit request. `CHANGELOG.md` collects notable
+unreleased changes under `Unreleased`. `UPGRADING.md` covers only published versions
+between releases. The uppercase pages here only include the root files. Use
+GitHub Markdown in both files and check links in the rendered Sphinx pages.
 
-The changelog says _what changed and what a user must do about it_. It is not a commit
-message, a design document, or a work log. In particular, do not write:
-
-- per-file or per-symbol enumerations of a refactor — "modernized the module for C++20"
-  covers what a reader needs, and `git log` covers the rest;
-- approaches that were tried and reverted, or the reason CI rejected them;
-- lists of individual linter findings that were fixed along the way;
-- narration of the order in which work happened ("started with…", "then extended to…",
-  "continued into…").
-
-Rationale that a future maintainer genuinely needs belongs in a code comment at the site
-it applies to, or in the pull request. Both outlive the changelog entry and sit closer to
-the code they explain.
-
-Every entry is grouped under a category bullet — `Algorithms`, `Build system`, `CLI`,
-`Code quality`, `Continuous integration`, `Data structures`, `Dependencies`,
-`Documentation`, `Experiments`, `Gate libraries`, `I/O`, `Python bindings`, `Tooling` —
-with the actual entries as nested sub-bullets. Do not add flat top-level bullets. Order
-the categories alphabetically within each of `Added`, `Changed`, `Fixed`, and `Removed`,
-as listed above.
+Follow the [release checklist](contributing.md#release-documentation). Compare
+the target with the last published release, account for backports, and fold
+refinements into the feature that ships. Check each PR against the included
+diff. Verify human authors and co-authors against the PR, commits, and trailers.
+End entries with links to the source PRs and all contributing human authors.

@@ -71,11 +71,7 @@ class yen_k_shortest_paths_impl
             objective{obj},
             num_shortest_paths{k},
             params{p}
-    {
-        // start by determining the shortest path between source and target
-        k_shortest_paths.push_back(a_star(layout, objective, default_distance_functor<Lyt>{},
-                                          unit_cost_functor<uint8_t>(), params.astar_params, search_obstructions));
-    }
+    {}
 
     /**
      * Enumerate up to k shortest paths in a layout that start at `objective.source` and lead to `objective.target`.
@@ -84,11 +80,17 @@ class yen_k_shortest_paths_impl
      */
     [[nodiscard]] path_collection run()
     {
-        // if there was no path to begin with, abort
-        if (k_shortest_paths.back().empty())
+        /** @brief Shortest path between the routing endpoints. */
+        auto shortest_path = a_star(layout, objective, default_distance_functor<Lyt>{}, unit_cost_functor<uint8_t>(),
+                                    params.astar_params, search_obstructions);
+        if (shortest_path.empty())
         {
             return {};
         }
+
+        /** @brief Shortest paths found so far. */
+        path_collection k_shortest_paths{};
+        k_shortest_paths.push_back(std::move(shortest_path));
 
         // for the number of shortest paths k
         for (uint32_t k = 1; k < num_shortest_paths; ++k)
@@ -162,8 +164,7 @@ class yen_k_shortest_paths_impl
             }
         }
 
-        // The public search consumes this implementation's result.
-        return std::move(k_shortest_paths);
+        return k_shortest_paths;
     }
 
   private:
@@ -187,10 +188,6 @@ class yen_k_shortest_paths_impl
      * Routing parameters.
      */
     const yen_k_shortest_paths_params params;
-    /**
-     * The list of k shortest paths that is created during the algorithm.
-     */
-    path_collection k_shortest_paths{};
     /**
      * A set of potential shortest paths.
      */
@@ -233,15 +230,12 @@ class yen_k_shortest_paths_impl
  * algorithm does neither generate duplicate nor looping paths, even in a cyclic clocking scheme. That is, along each
  * path, each coordinate can occur at maximum once.
  *
- * Paths do not pass obstructed coordinates or connections, except that the target is never obstructed. A coordinate
- * or connection is obstructed if the `obstructions` argument marks it or if the layout's `is_obstructed_coordinate`
- * or `is_obstructed_connection` reports it. Gate-level layouts report their occupied tiles and existing signal
- * connections, so paths in gate-level layouts avoid all placed gates and wires.
+ * The search combines the layout's obstructions with `obstructions`. Gate-level layouts also block occupied
+ * tiles and existing signal connections. The source and target may be blocked, but every directed connection
+ * along the path must be free, including the final step.
  *
- * If crossings are enabled in the parameters, paths in gate-level layouts may cross other wires on the crossing layer.
- * Wire crossings are only allowed over other wires and only if the crossing layer is not obstructed. Furthermore, it
- * is ensured that crossings do not run along another wire but cross only in a single point (orthogonal crossings +
- * knock-knees/double wires).
+ * With crossings enabled, the search can pass over a crossable wire on a free crossing layer. It can also
+ * reach a target on the crossing layer directly above a blocked tile, even if the tile holds no wire.
  *
  * In certain cases it might be desirable to enumerate regular coordinate paths even if the layout implements a clocking
  * interface. This can be achieved by static-casting the layout to a coordinate layout when calling this function:

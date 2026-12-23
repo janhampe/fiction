@@ -1,479 +1,293 @@
+---
+file_format: mystnb
+kernelspec:
+  name: python3
+---
+
 # Getting started
 
-The _fiction_ framework provides a stand-alone CLI tool as well as a C++20 header-only library and a Python module which
-can be used in external projects. Additionally, we provide an experimentation playground that can be used to quickly
-prototype new ideas or script evaluations.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) for the Python commands on this page.
 
-We are continuously testing on Ubuntu, macOS, and Windows with multiple compilers and various Python versions.
-See the badges in the README file for more information.
-
-CI builds every commit in Debug and Release with the following combinations. Any C++20 compiler should work; these are
-the ones we verify.
-
-| Platform                     | Compilers                                    |
-| ---------------------------- | -------------------------------------------- |
-| Ubuntu 24.04 (x86-64)        | GCC 13, GCC 14, Clang 18                     |
-| Ubuntu 24.04 (ARM64)         | Clang 20                                    |
-| Ubuntu 26.04 (x86-64)        | GCC 15, Clang 20, Clang 22                   |
-| Ubuntu 26.04 (ARM64)         | Clang 22                                    |
-| macOS 15 (ARM64)             | Apple Clang                                  |
-| Windows Server 2025 (x86-64) | MSVC `v143`, `ClangCL`                       |
+(python-quick-start)=
 
 ## Quick Start
 
-To help you getting started with _fiction_, pick the interface that best fits your use case:
+Try the released Python package from [PyPI](https://pypi.org/project/mnt.pyfiction/). The command prints
+the package version.
 
-| Goal                                   | Recommended Path          | Section                                  |
-| -------------------------------------- | ------------------------- | ---------------------------------------- |
-| Try the tool immediately               | 🐍 `pip install`          | {ref}`CLI (pip) <cli-pip>`               |
-| Run the CLI without installing Python  | 🐳 Docker CLI image       | {ref}`CLI (Docker) <cli-docker>`         |
-| Develop the C++ library                | 💻 Native build           | {ref}`Building from source <cli-source>` |
-| Integrate into a C++ project           | 📚 Header-only library    | {ref}`C++ Library <header-only>`         |
-| Script / notebooks / rapid prototyping | 🐍 Python bindings (PyPI) | {ref}`Python Bindings <python-bindings>` |
+```console
+$ uv run --no-project --with mnt.pyfiction python -c "from mnt import pyfiction; print(pyfiction.__version__)"
+```
 
-For a full CLI command list or API reference, see the respective documentation sections.
+See {ref}`python-bindings` to add the package to a project, {ref}`cli-docker` to run the released CLI,
+or {ref}`header-only` to use the C++ library.
 
 <span id="cli"></span>
-
-(cli-pip)=
-
-## CLI (pip)
-
-The `fiction` command-line interface is part of the `mnt.pyfiction` Python package:
-
-```console
-$ pip install mnt.pyfiction
-$ fiction
-```
-
-Type `help` at the prompt for the list of commands, or run a flow without entering the shell:
-
-```console
-$ fiction -c "read c17.v; ortho; cell; write_qca c17.qca"
-```
-
-See {ref}`cli` for the full user guide.
 
 (cli-docker)=
 
 ## CLI (Docker)
 
-This is the fastest zero-install path. We release pre-built images of the latest CLI
-on [Docker Hub](https://hub.docker.com/r/mawalter/fiction). Make sure you
-have [Docker installed](https://docs.docker.com/get-docker/) on your local system.
-
-Pull the latest image:
+Choose a [Docker Hub release tag](https://hub.docker.com/r/mawalter/fiction/tags) and start the shell.
 
 ```console
-$ docker pull mawalter/fiction:latest
+$ docker run --rm -it mawalter/fiction:v0.8.0
 ```
 
-Run the interactive CLI session:
+Type `help` to list the commands in that release.
+
+(cli-pip)=
+(development-cli)=
+
+## Development CLI
+
+From a clone with the {ref}`C++ build tools <cli-source>` and {ref}`Z3 <z3-build-dependency>`,
+start the shell.
 
 ```console
-$ docker run --rm -it mawalter/fiction
+$ uv run fiction
 ```
 
-Internally, the repository lives at `/app/fiction`.
+(preview-wheels)=
+
+### Preview wheels
+
+Sign in to GitHub and download the wheel artifact for your platform from a successful
+[main CI run](https://github.com/cda-tum/fiction/actions/workflows/ci.yml?query=branch%3Amain).
+Extract the wheel that matches your platform and Python variant, then run:
+
+```console
+$ uvx --from path/to/mnt_pyfiction-<version>-<tags>.whl fiction
+```
+
+Install the wheel with `uv tool install path/to/wheel.whl` to make `fiction` available as a standalone command.
+
+### Export a first layout
+
+Enter this command at the shell prompt in a writable directory to export a 2-to-1 multiplexer for QCADesigner.
+
+```text
+generate mux -b 1; ortho; cell; write_qca mux.qca
+```
+
+See {ref}`cli` for descriptions and scripting examples.
+
+(development-docker)=
+
+### Build the development image
+
+Run these commands from the repository root to start the development shell in Docker.
+
+```console
+$ docker build -t fiction-dev .
+$ docker run --rm -it fiction-dev
+```
 
 (cli-source)=
 
 ## Building from source
 
-When you want to add your own algorithms or contribute to the project, you should build _fiction_ from source.
-
-### Compilation requirements
-
-Clone the repository:
+Install CMake 3.26 or later, Ninja, and a C++20 toolchain with link-time optimization support for Release.
+On Windows with MSVC, use a Visual Studio developer shell. Clone the repository:
 
 ```console
 $ git clone https://github.com/cda-tum/fiction.git
 $ cd fiction
 ```
 
-CMake fetches the third-party libraries during configuration. Only `CMake` and a C++20 compiler are required for
-the C++ part. If you want to work with the Python bindings, you need a Python 3.10+ installation.
-
-On Ubuntu, the build dependencies can be installed via:
-
-```text
-sudo apt-get install build-essential cmake ninja-build python3 python3-dev
-```
-
 (building-tests)=
 
 ### Building the tests
 
-Configure and build with CMake:
-
 ```console
-$ cmake -S . --preset tests-slim
-$ cmake --build --preset tests-slim --parallel
-$ ctest --preset tests-slim --output-on-failure
+$ cmake -S . --preset release
+$ cmake --build --preset release --parallel
+$ ctest --preset release
 ```
-
-Several options can be toggled during the build. For a more interactive interface, please refer to `ccmake` for a
-full list of supported customizations.
 
 (cmake-presets)=
 
-### CMake Presets
+### CMake presets
 
-The repository ships a [CMakePresets.json](https://github.com/cda-tum/fiction/blob/main/CMakePresets.json) with a
-curated set of configurations for common tasks, so that you do not have to remember all relevant `-D` flags
-yourself. List them with:
+When building tests, use the same preset to configure, build, and run them. Each preset uses its own `build-<preset>` directory.
+
+| Preset | Use |
+| --- | --- |
+| `release` | Run optimized C++ tests. |
+| `debug` | Iterate on C++ tests with precompiled headers. |
+| `sanitizers` | Check for memory errors and undefined behavior on Linux and macOS. |
+| `coverage` | Collect C++ coverage with GCC and lcov. |
+| `experiments` | Build research experiment executables. |
+| `pyfiction` | Build the Python extension modules. |
+| `lint` | Generate a compilation database for Clang-Tidy. |
+
+See [CMakePresets.json](https://github.com/cda-tum/fiction/blob/main/CMakePresets.json) for preset settings.
+
+### Optional dependencies
+
+(z3-build-dependency)=
+
+#### Z3
+
+The {ref}`exact placement and routing algorithm <exact>` uses Z3. Enable it with `-DFICTION_Z3=ON` if the preset
+leaves it off. Install Z3 4.8.5 or later with headers and a link library from a system package or the
+[Z3 releases](https://github.com/Z3Prover/z3/releases). With MSVC, use a development package that includes a
+matching import library.
+
+Set `Z3_ROOT` to the installation directory if CMake cannot find Z3. CMake can also use `z3-solver` from the
+Python environment it detects when the package includes compatible headers and a link library.
+
+(alglib-build-dependency)=
+
+#### ALGLIB
+
+{ref}`ClusterComplete <clustercomplete>` uses [ALGLIB](https://www.alglib.net). CMake downloads and links it
+when a preset or `-DFICTION_ALGLIB=ON` enables it. For ALGLIB builds on Windows, use MSVC.
+
+### Noteworthy CMake options
+
+Pass these options when configuring a build.
+
+| Option | Use |
+| --- | --- |
+| `-DFICTION_ENABLE_PCH=ON` | Precompile headers for C++ tests on supported compilers. The `debug` preset enables it. |
+| `-DFICTION_LIGHTWEIGHT_DEBUG_BUILDS=ON` | Reduce Debug build memory use. The `debug` preset enables it. |
+| `-DFICTION_ENABLE_CACHE=ON` | Use ccache or sccache with Ninja. Enabled by default when a cache is available. |
+| `-DFICTION_ENABLE_SANITIZER_ADDRESS=ON` | Detect invalid memory access. |
+| `-DFICTION_ENABLE_SANITIZER_LEAK=ON` | Detect memory leaks on supported toolchains. |
+| `-DFICTION_ENABLE_SANITIZER_UNDEFINED=ON` | Detect undefined behavior. |
+| `-DFICTION_ENABLE_SANITIZER_THREAD=ON` | Detect data races. Use a separate build from AddressSanitizer or LeakSanitizer. |
+| `-DFICTION_ENABLE_SANITIZER_MEMORY=ON` | Detect uninitialized reads with Clang and instrumented dependencies. |
+| `-DFICTION_ENABLE_JEMALLOC=ON` | Link jemalloc. See {ref}`jemalloc`. |
+| `-DFICTION_ENABLE_TIME_TRACE=ON` | Record Clang compilation times. See {ref}`clang-time-trace`. |
+
+On Windows, when using ccache with precompiled headers, set `sloppiness = pch_defines,time_macros` and
+`keep_comments_cpp = true` in your ccache configuration.
+
+(clang-time-trace)=
+
+#### Profiling compilation time
+
+Use a fresh build directory so Clang compiles each file and writes its trace. Disable the compiler cache for that
+build. [ClangBuildAnalyzer](https://github.com/aras-p/ClangBuildAnalyzer) aggregates the traces.
 
 ```console
-$ cmake --list-presets
+$ cmake -S . --preset debug -B build-debug-trace -DCMAKE_CXX_COMPILER=clang++ -DFICTION_ENABLE_TIME_TRACE=ON -DFICTION_ENABLE_CACHE=OFF
+$ cmake --build build-debug-trace --parallel
+$ ClangBuildAnalyzer --all build-debug-trace trace.bin
+$ ClangBuildAnalyzer --analyze trace.bin
 ```
 
-Noteworthy presets include `dev` and `tests-slim` (Debug builds with only the tests enabled),
-`dev-full` and `tests-full` (tests and experiments with Z3 and ALGLIB enabled), `dev-asan`
-(`dev` with sanitizers), `pyfiction`
-(mirrors the `pyproject.toml` configuration for iterating on the Python bindings directly with CMake), and
-`release` (an optimized, IPO-enabled build). The `ci-*` and `coverage` presets provide the shared baseline
-configuration used by the corresponding GitHub Actions workflows; each job layers a few compiler- and
-platform-specific `-D` overrides on top, so reproducing a specific failing job locally may require adding those
-too, e.g.:
+(jemalloc)=
 
-```console
-$ cmake -S . --preset ci-debug
-$ cmake --build --preset ci-debug
-$ ctest --preset ci-debug
-```
+#### Usage of jemalloc
 
-Any preset can still be combined with additional `-D` overrides on the command line. The `fiction` shell is not
-part of the CMake build; it comes with the Python package, see {ref}`CLI (pip) <cli-pip>`.
+On Linux and macOS, the build uses an installed jemalloc package if CMake finds one. Otherwise, it builds
+jemalloc with Bash, Autotools, and Make. On Windows, install a jemalloc package that provides a CMake package
+configuration and add its installation prefix to `CMAKE_PREFIX_PATH` if needed.
+
+Compare allocators on the same workload. The {ref}`benchmark example <building-code-benchmarks>` shows how to
+run the ClusterComplete cases.
 
 (header-only)=
 
-## C++ Library
+## C++ library
 
-Use _fiction_ as a header-only dependency in your C++ project.
-
-Add _fiction_ as a sub-directory to your CMake project and link against `libfiction` (assuming your project is
-called _fanfiction_):
+Add _fiction_ as a subdirectory and link it to an existing CMake target.
 
 ```cmake
 add_subdirectory(fiction)
 target_link_libraries(fanfiction PRIVATE libfiction)
 ```
 
-:::{note}
-The command `target_link_libraries` must be called after the respective `add_executable` statement that defines
-`fanfiction`.
-:::
-
-An installed _fiction_ package provides `fiction::libfiction`:
+Use the namespaced target when consuming an installed package.
 
 ```cmake
 find_package(fiction CONFIG REQUIRED)
 target_link_libraries(fanfiction PRIVATE fiction::libfiction)
 ```
 
-_fiction_ installs mockturtle into the same prefix and its package configuration finds it there,
-so no extra `CMAKE_PREFIX_PATH` entry is needed for it.
-
-Then include what you need:
-
-```c++
-#include <fiction/layouts/clocking_scheme.hpp>
-#include <fiction/technology/qca/layout.hpp>
-#include <fiction/technology/qca/qca_one_library.hpp>
-#include <fiction/technology/qca/io/write_qca_layout.hpp>
-#include <fiction/...>
-```
-
-Symbols live in namespaces that mirror the directory tree, so a header under
-`fiction/technology/sidb/simulation/engines/` declares into
-`fiction::sidb::simulation::engines`. `fiction/technology/` itself adds no namespace
-level: its subdirectories map straight to `fiction::fcn`, `fiction::qca`,
-`fiction::inml`, and `fiction::sidb`.
+Browse the {doc}`layout reference <layouts/layouts>` for headers and examples.
 
 (python-bindings)=
 
-## Python Bindings
+## Python bindings
 
-Ideal for notebooks, exploratory scripts, and integration with Python tooling.
-
-Install the library from PyPI:
+The bindings require CPython 3.11 or later. Run `uv init --bare` first if your project has no `pyproject.toml`.
 
 ```console
-$ pip install mnt.pyfiction
+$ uv add mnt.pyfiction
 ```
 
-Import what you need from the submodule that mirrors its C++ namespace:
+The [PyPI guide](https://pypi.org/project/mnt.pyfiction/#description) covers the released API.
+Use a checkout or a {ref}`preview wheel <preview-wheels>` for examples that use the development API.
+The example below connects an input and output through a wire with 2DDWave clocking.
 
-```python
-from mnt.pyfiction.layouts import cartesian_layout
+```{code-cell} ipython3
+from mnt.pyfiction.layouts import cartesian_gate_layout
+
+layout = cartesian_gate_layout((3, 1), "2DDWave")
+signal = layout.create_pi("a", (0, 0))
+wire = layout.create_buf(signal, (1, 0))
+layout.create_po(wire, "f", (2, 0))
+phases = [layout.get_clock_number((x, 0)) for x in range(3)]
+assert phases == [0, 1, 2]
+print(f"Clock phases along the wire: {phases}")
 ```
 
-The Python synopsis is modeled after the C++ API to make it feel as familiar as possible. However, all available Python
-bindings are additionally documented together with the C++ code on this site to make it easier to get started. For each
-module, you can toggle between the two languages using the tabs.
-
-:::{note}
-The _fiction_ framework is primarily developed for C++ as a header-only library. The Python bindings are a thin
-wrapper around the C++ code. We try our best to keep the bindings in sync with the C++ code, and to expose most of
-_fiction_'s functionality in both C++ and Python. This is, unfortunately, not always possible. Should you encounter
-features that are not (yet) available in _pyfiction_, please open
-an [issue on GitHub](https://github.com/cda-tum/fiction/issues).
-:::
-
-### Algorithm Options
-
-Python algorithms accept options as keyword-only arguments. Replace parameter-object construction and
-member assignments with keywords on the algorithm call; omitted options use the C++ defaults.
-Nested options use their leaf names. Circuit design distinguishes `timeout` from `design_gate_timeout`;
-`time_to_solution` distinguishes `timeout` and `on_progress` from `quicksim_timeout` and `quicksim_on_progress`.
-
-```python
-from mnt.pyfiction.sidb.simulation.engines import quickexact
-from mnt.pyfiction.synthesis import and_or_not, technology_mapping
-
-result = quickexact(layout, base=2, mu_minus=-0.32, epsilon_r=5.6, lambda_tf=5.0)
-mapped = technology_mapping(network, **and_or_not())
-```
-
-Gate-set factories return dictionaries typed as `TechnologyMappingOptions`, whose keys match `technology_mapping`.
-
-SiDB computational inputs use the scalar keywords `base`, `mu_minus`, `epsilon_r`, and `lambda_tf`.
-`base` must be 2 or 3, `mu_minus` must be finite, and `epsilon_r` must be positive and finite.
-`lambda_tf` must be positive; positive infinity selects the unscreened model.
-`sidb_simulation_parameters` describes physical model data returned by `result.simulation_parameters`
-and `potential_landscape.params()`. Its keyword-only constructor uses `base_number`, `mu_minus`,
-`relative_permittivity`, and `screening_distance`; algorithms do not accept this object as an option.
-
-### Virtual Environment Setup
-
-In order to set up a virtual environment on UNIX-like systems, you can use the following commands:
-
-```console
-$ python3 -m venv venv
-$ source venv/bin/activate
-```
-
-If you are using Windows, you can use the following commands instead:
-
-```console
-$ python3 -m venv venv
-$ venv\Scripts\activate.bat
-```
-
-(bindings-architecture)=
-
-### Bindings Architecture
-
-If you want to add or extend Python bindings, the C++ side lives under `bindings/`, the Python package under
-`python/mnt/`, and the Python tests under `test/python/`. The bindings use one translation unit per binding, which
-keeps compile time and memory usage manageable as the number of bindings grows:
-
-```text
-bindings/
-├── CMakeLists.txt                                 # one extension module per top-level namespace
-├── include/pyfiction/                             # shared type aliases, docstrings, helpers
-├── physical_design/
-│   ├── register_physical_design.cpp               # NB_MODULE(physical_design, m): register_exact(m), ...
-│   └── path_finding/
-│       ├── a_star.cpp                             # defines register_a_star(nb::module_&)
-│       └── register_path_finding.cpp              # calls register_a_star(m), register_distance(m), ...
-├── sidb/
-│   ├── register_sidb.cpp                          # NB_MODULE(sidb, m): register_lattice(m), ...
-│   └── simulation/engines/
-│       ├── quickexact.cpp                         # defines register_quickexact(nb::module_&)
-│       └── register_sidb_simulation_engines.cpp   # calls register_quickexact(m), register_quicksim(m), ...
-└── ...
-python/mnt/pyfiction/
-├── __init__.py                                    # loads the submodules lazily
-├── physical_design/__init__.pyi, path_finding.pyi # generated stubs
-└── ...
-```
-
-The Python module tree mirrors the C++ namespaces: `fiction::sidb::simulation::engines::quickexact` is
-`mnt.pyfiction.sidb.simulation.engines.quickexact`. Each top-level namespace (`layouts`, `networks`, `synthesis`,
-`physical_design`, `verification`, `utils`, `qca`, `mol_qca`, `inml`, `sidb`, `fcn`) is its own extension module.
-Each nested namespace is a submodule of it. For example, import the coordinate type with
-`from mnt.pyfiction.layouts import coordinate`. The directories under `bindings/`
-follow the same tree, so a binding sits in the directory of the namespace it wraps: `a_star.cpp` is under `physical_design/path_finding/`.
-
-Binding files declare `namespace nb = nanobind;` after their includes.
-Each leaf `.cpp` file defines public binding helpers with a `register_` prefix (e.g.
-`void register_a_star(nb::module_& m)`) that binds a class, function, or related group. Internal template helpers use the same prefix. Each
-directory that holds binding sources has exactly one `register_<path>.cpp`, named after the directory, that
-forward-declares and calls the binding helpers beside it. Module registries use the same prefix. In a top-level directory, that file holds the
-`NB_MODULE` block. The block imports the modules whose types it names in signatures or default arguments, calls the
-binding functions of its directory, and creates each nested submodule with `pyfiction::def_submodule` before calling
-the submodule's registry.
-
-New source files do not need to be added anywhere manually: `bindings/CMakeLists.txt` collects each module's
-sources with `file(GLOB_RECURSE ...)`. Wire the new function into the directory's `register_<path>.cpp`, then run
-`nox -s stubs` to regenerate the `.pyi` files under `python/mnt/pyfiction/` and commit them.
-
-:::{note}
-The bindings are built with [nanobind](https://github.com/wjakob/nanobind), which (unlike the previous
-[pybind11](https://github.com/pybind/pybind11)-based setup) is resolved as an installed Python package rather
-than fetched by CMake. When configuring the `pyfiction` preset directly (e.g. for IDE-based iteration, outside
-of `pip install`), make sure the Python interpreter CMake picks up has `nanobind` installed — the project's
-`uv`-managed virtual environment already does, so pass
-`-DPython_EXECUTABLE=<path_to_repo>/.venv/bin/python3` (or the equivalent `.venv\Scripts\python.exe` on
-Windows) if CMake would otherwise pick up a different interpreter.
-
-Use `-DCMAKE_BUILD_TYPE=Release` with this preset on MSVC to match the packaged `nanobind-backend` ABI.
-:::
-
-:::{note}
-nanobind is used in _split mode_: the extension contains no nanobind library code and resolves it at import time
-from the separate `nanobind-backend` package, which is therefore a runtime dependency of `mnt.pyfiction`.
-That is what lets a single `abi3` wheel per platform serve every supported interpreter. Free-threaded
-interpreters are not supported until Python 3.15 gives them a stable ABI
-([PEP 803](https://peps.python.org/pep-0803/)); building on an earlier one stops the CMake configure with a
-message naming that version.
-:::
-
-\---
-
-## Advanced Configuration
+See the {doc}`gate-level layout guide <layouts/gate_layout>` for layout operations. Python algorithms accept keyword-only options and use the C++ defaults for omitted arguments. See the {doc}`SiDB simulation example
+<technology/sidb/simulation/engines/example>` for a parameterized call.
 
 ### GIL handling
 
-`pyfiction` releases Python's global interpreter lock (GIL) during substantial native computation, collection
-traversal, and file I/O. Other Python threads can run while these calls execute. Small accessors and mutations
-retain the GIL because a release would add overhead. Python object construction, imports, and printing also
-require the GIL; wrappers release it only around their native work.
+The bindings release the global interpreter lock during substantial native work and acquire it when a callback
+enters Python. Use independent objects or a lock when threads share layouts, networks, iterators, or statistics.
+This also applies to copies that share storage and read-only operations that update traversal state.
+Callbacks may read their arguments. They must avoid other native objects the algorithm is using.
 
-Python callbacks passed through nanobind's `std::function` conversion acquire the GIL for each invocation.
-Native calls that wait for callback workers release the GIL so those workers can enter Python.
+Concurrent `next()` calls on a BDL iterator consume distinct patterns.
+Use a lock when mixing iteration with snapshots or cursor changes.
 
-GIL release does not synchronize native objects. Do not access an object from another thread or callback while a
-released call uses it. Even read-only operations can update native traversal state. This restriction includes
-copies that share native storage and statistics objects supplied to a running algorithm. Use a Python lock around
-all such access or pass independent objects. A callback may read its supplied arguments; it must not access other
-native objects still in use by the algorithm.
+(development-setup)=
 
-Retaining the GIL in a small accessor or mutation does not protect that object from calls that release the GIL.
+## Development setup
 
-On GIL-enabled Python builds, BDL iterator cursor updates retain the GIL so concurrent `next()` calls consume
-distinct patterns. Do not peek with `it + n`, `it - n`, or `it[n]` while another thread advances `it`.
+For Python or CLI work, install the {ref}`C++ build tools <cli-source>` and {ref}`Z3 <z3-build-dependency>`,
+then run `uv sync` from the checkout. Install the formatting and lint hooks before committing.
 
-Binding contributors should use `nanobind::call_guard<nanobind::gil_scoped_release>()` for entirely native call
-bodies. Mixed wrappers need an inner release scope after Python validation and before Python result construction.
-Keep Python-owned objects and callback wrappers alive until the GIL is reacquired. Explain retained-GIL decisions
-once per binding group and locally at Python-sensitive boundaries.
+```console
+$ uv tool install --upgrade prek
+$ prek install
+```
 
-### Enabling dependent functions
+(bindings-architecture)=
+(building-python-bindings)=
 
-Some functionalities require the presence of third-party dependencies. In the following, it is discussed how to enable
-them.
+### Building the Python bindings
 
-#### SMT-based `exact` P&R
-
-The {ref}`exact placement and routing algorithm <exact>` utilizes the [SMT solver Z3](https://github.com/Z3Prover/z3).
-Follow the [installation instructions](https://github.com/Z3Prover/z3/blob/master/README-CMake.md) and call
-`sudo make install` to install headers, scripts, and the binary.
-
-:::{note}
-Be sure to compile Z3 in **Release mode** to avoid performance issues when running _fiction_'s dependent functions!
-This can be achieved by passing `-DCMAKE_BUILD_TYPE=Release` to Z3's `cmake` call.
-:::
-
-Finally, before building _fiction_, pass `-DFICTION_Z3=ON` to the `cmake` call. It should be able to find
-Z3's include path and link against the binary automatically if installed correctly. Otherwise, you can use
-`-DZ3_ROOT=<path_to_z3_root>` to set Z3's root directory that is to be searched for the installed solver.
-
-#### ALGLIB-dependent `ClusterComplete` exact SiDB simulation
-
-The {ref}`ClusterComplete <clustercomplete>` exact SiDB simulation algorithm relies on functionality offered by
-[ALGLIB](https://www.alglib.net) by the ALGLIB Project.
-When enabled, it will be downloaded automatically and linked against _fiction_.
-
-To enable it, before building _fiction_, pass `-DFICTION_ALGLIB=ON` to the `cmake` call.
+The [binding developer guide](https://github.com/cda-tum/fiction/tree/main/bindings) covers binding layout, direct CMake
+builds, and stub generation. See {doc}`contributing` for tests, code review, and documentation builds.
 
 ### Building experiments
 
-The `experiments` folder provides a playground for quickly scripting some ideas by plugging algorithms together.
-`experiments/libfiction_demo.cpp` demonstrates the usage. Any `*.cpp` file in this folder or its subfolders is
-automatically linked against `libfiction` and compiled as a stand-alone binary. Simply add a `main` function and
-include the desired header files to get started:
-
-```c++
-#include <fiction/technology/qca/layout.hpp>
-
-int main()
-{
-    fiction::qca::layout layout{};
-    layout.assign_cell_type({0, 0}, fiction::qca::cell_type::NORMAL);
-    return layout.num_cells() == 1 ? 0 : 1;
-}
-```
-
-Each file can be built individually via CMake:
+Install {ref}`Z3 <z3-build-dependency>` and build an experiment by target name.
 
 ```console
-$ cmake -S . --preset tests-slim -DFICTION_EXPERIMENTS=ON
-$ cmake --build --preset tests-slim --target libfiction_demo
+$ cmake -S . --preset experiments
+$ cmake --build --preset experiments --target libfiction_demo
 ```
 
-### Building tests
-
-See {ref}`building-tests` for the configure, build, and test commands.
+(building-code-benchmarks)=
 
 ### Building code benchmarks
 
-Using `Catch2`'s micro-benchmarking feature, you can compile and run code tests that evaluate the performance of
-certain code constructs. The `test/benchmark` folder provides a selection of benchmarks we were running to evaluate
-the performance of our code during development. Any `*.cpp` file that is placed in that folder is automatically
-linked against _fiction_ and compiled as a stand-alone binary using the following commands:
+The `test/benchmark` directory contains Catch2 microbenchmarks. Enable them with `-DFICTION_BENCHMARK=ON`.
+To run the ClusterComplete benchmarks, enable ALGLIB and pass the Catch2 tag filter.
 
 ```console
-$ cmake -S . --preset tests-slim -DFICTION_BENCHMARK=ON
-$ cmake --build --preset tests-slim --parallel
-$ ctest --preset tests-slim --output-on-failure
+$ cmake -S . --preset release -DFICTION_BENCHMARK=ON -DFICTION_ALGLIB=ON
+$ cmake --build --preset release --target bench_simulation --parallel
+$ ./build-release/test/benchmark/bench_simulation "[benchmark][clustercomplete]"
 ```
 
-### Noteworthy CMake options
-
-The following CMake options are available which have a potential positive impact on the build process, debugging
-attempts, or performance of the resulting binaries:
-
-- `-DFICTION_ENABLE_IPO=ON`: Enable IPO/LTO to improve performance of resulting binaries on some systems.
-- `-DFICTION_ENABLE_PCH=ON`: Enable precompiled headers (PCH) for the test suite to speed up compilation.
-  The `dev` and `tests-slim` presets turn this on. On Windows, add `sloppiness = pch_defines,time_macros` to your
-  ccache configuration, or ccache will stop caching the compilations that use the PCH.
-- `-DFICTION_LIGHTWEIGHT_DEBUG_BUILDS=ON`: Cut debug information down to `-g1` and disable inlining. This is by far
-  the largest single lever on Debug build cost; the CI Debug preset and the `dev`/`tests-slim` presets enable it.
-- `-DFICTION_ENABLE_SANITIZER_ADDRESS=ON`: Enable the address sanitizer to detect memory issues.
-- `-DFICTION_ENABLE_SANITIZER_LEAK=ON`: Enable the leak sanitizer to detect memory leaks.
-- `-DFICTION_ENABLE_SANITIZER_UNDEFINED=ON`: Enable the undefined behavior sanitizer to detect undefined behavior.
-- `-DFICTION_ENABLE_SANITIZER_THREAD=ON`: Enable the thread sanitizer to detect multithreading-related problems.
-- `-DFICTION_ENABLE_SANITIZER_MEMORY=ON`: Enable the memory sanitizer to detect uninitialized reads.
-- `-DFICTION_ENABLE_JEMALLOC=ON`: Enable the usage of jemalloc by Jason Evans to speed up `malloc` in parallelized processes.
-- `-DFICTION_ENABLE_TIME_TRACE=ON`: Emit Clang `-ftime-trace` compilation profiles to find out where build time goes.
-
-#### Profiling compilation time
-
-_fiction_ is header-only and template-heavy, so a translation unit's build time is dominated by the headers it pulls in
-and the templates it instantiates. `-DFICTION_ENABLE_TIME_TRACE=ON` makes Clang write a `.json` profile next to
-every object file. [ClangBuildAnalyzer](https://github.com/aras-p/ClangBuildAnalyzer) aggregates those into a ranking
-of the most expensive headers, template instantiations, and functions:
-
-```console
-$ cmake -S . --preset tests-slim -DCMAKE_CXX_COMPILER=clang++ -DFICTION_ENABLE_TIME_TRACE=ON
-$ cmake --build --preset tests-slim
-$ ClangBuildAnalyzer --all build-tests-slim trace.bin
-$ ClangBuildAnalyzer --analyze trace.bin
-```
-
-The option is Clang-only; it warns and does nothing on GCC and MSVC. Combine it with `-DFICTION_ENABLE_CACHE=OFF`, as
-a ccache hit produces no profile.
-
-#### Usage of jemalloc
-
-While enabling jemalloc through the above CMake is not beneficial to every application (and may add runtime due to overhead), it can bring significant runtime improvements to some applications. In particular, it is recommended to use jemalloc for parallelized applications in which allocations are predominantly non-ephemeral.
-
-:::{note}
-Windows users need to install jemalloc manually. It can be done by following [these steps](https://github.com/jemalloc/jemalloc/blob/dev/INSTALL.md#building-for-windows).
-:::
-
-### Uninstall
-
-Since all tools were built locally, simply delete the git folder cloned initially to uninstall this project.
+To compare jemalloc with the default allocator, repeat the build and benchmark with `-DFICTION_ENABLE_JEMALLOC=ON`.

@@ -63,7 +63,7 @@ struct fanout_substitution_params
     };
 
     /**
-     * Substitution strategy of high-degree fanout networks (depth-first vs. breadth-first).
+     * Build fanout trees breadth-first (default), depth-first, or randomly.
      */
     substitution_strategy strategy = substitution_strategy::BREADTH;
     /**
@@ -134,10 +134,7 @@ class fanout_substitution_impl
     NtkDest run()
     {
         // initialize a network copy
-        auto init = mockturtle::initialize_copy_network<NtkDest>(ntk_topo);
-
-        auto substituted = init.first;
-        auto old2new     = init.second;
+        auto [substituted, old2new] = mockturtle::initialize_copy_network<NtkDest>(ntk_topo);
 
         ntk_topo.foreach_pi([this, &substituted, &old2new](const auto& pi)
                             { generate_fanout_tree(substituted, pi, old2new); });
@@ -161,28 +158,31 @@ class fanout_substitution_impl
                 // gather children, but substitute fanouts where applicable
                 std::vector<mockturtle::signal<mockturtle::topo_view<NtkDest>>> children{};
 
-                ntk_topo.foreach_fanin(n,
-                                       [this, &old2new, &children, &substituted](const auto& f)
-                                       {
-                                           const auto fn = ntk_topo.get_node(f);
+                ntk_topo.foreach_fanin(
+                    n,
+                    [this, &old2new, &children, &substituted](const auto& f)
+                    {
+                        const auto fn = ntk_topo.get_node(f);
 
-                                           auto child = old2new[fn];
+                        auto child = old2new[fn];
 
-                                           // constants do not need fanout trees
-                                           if (!ntk_topo.is_constant(fn))
-                                           {
-                                               child = get_fanout(substituted, fn, child);
-                                               if (const auto duplicate = std::ranges::find(children, child);
-                                                   duplicate != children.cend())
-                                               {
-                                                   // Reserve a distinct branch before cloning the consumer's inputs.
-                                                   *duplicate = substituted.create_buf(child);
-                                                   child      = get_fanout(substituted, fn, old2new[fn]);
-                                               }
-                                           }
+                        // constants do not need fanout trees
+                        if (!ntk_topo.is_constant(fn))
+                        {
+                            child             = get_fanout(substituted, fn, child);
+                            const auto driver = [&substituted](const auto& signal)
+                            { return substituted.get_node(signal); };
+                            if (const auto duplicate = std::ranges::find(children, driver(child), driver);
+                                duplicate != children.cend())
+                            {
+                                // Reserve a distinct branch before cloning the consumer's inputs.
+                                *duplicate = substituted.create_buf(*duplicate);
+                                child      = get_fanout(substituted, fn, old2new[fn]);
+                            }
+                        }
 
-                                           children.push_back(child);
-                                       });
+                        children.push_back(ntk_topo.is_complemented(f) ? substituted.create_not(child) : child);
+                    });
 
                 // clone the node with new children according to its depth
                 old2new[n] = substituted.clone_node(ntk_topo, n, children);

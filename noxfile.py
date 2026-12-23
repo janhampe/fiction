@@ -30,16 +30,16 @@ import nox
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
 
-nox.needs_version = ">=2025.10.16"
+nox.needs_version = ">=2026.08.10"
 nox.options.default_venv_backend = "uv"
 
-if os.environ.get("CI", None):
+if os.environ.get("CI", ""):
     # Without this a runner missing an interpreter skips that session and reports success.
     nox.options.error_on_missing_interpreters = True
 
 nox.options.sessions = ["lint", "tests"]
 
-PYTHON_ALL_VERSIONS = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+PYTHON_ALL_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15", "3.15t"]
 CPP_LINT_IGNORED_PATHS = (
     "build-*",
     "build/*",
@@ -47,8 +47,6 @@ CPP_LINT_IGNORED_PATHS = (
     "vendors/*",
     "docs/*",
     "benchmarks/*",
-    "bindings/include/pyfiction/pybind11_mkdoc_docstrings.hpp",
-    "bindings/include/pyfiction/documentation.hpp",
 )
 
 
@@ -67,7 +65,7 @@ def preserve_lockfile(session: nox.Session) -> Generator[None]:
     would overwrite that difference.
     """
     pending = session.run("git", "diff", "--name-only", "--", "uv.lock", external=True, silent=True)
-    if pending and pending.strip():
+    if pending is not None and pending.strip():
         session.error("`uv.lock` differs from HEAD. Commit or restore it before running this session")
 
     with tempfile.TemporaryDirectory() as temp_dir_name:
@@ -126,6 +124,8 @@ def _run_tests(
         "sync",
         "--inexact",
         "--no-dev",  # do not auto-install dev dependencies
+        "--extra",
+        "plot",
         "--no-build-isolation-package",
         "mnt-pyfiction",  # build the project without isolation
         *install_args,
@@ -148,10 +148,19 @@ def _run_tests(
 @nox.session(python=PYTHON_ALL_VERSIONS, reuse_venv=True, default=True)
 def tests(session: nox.Session) -> None:
     """Run the test suite."""
+    python = session.python
+    if isinstance(python, str) and python.endswith("t"):
+        session.run(
+            "python",
+            "-c",
+            "import sysconfig\n"
+            "if not sysconfig.get_config_var('Py_GIL_DISABLED'):\n"
+            "    raise SystemExit('Expected a free-threaded CPython interpreter')",
+        )
     _run_tests(session)
 
 
-@nox.session(python="3.10", reuse_venv=True)
+@nox.session(python=PYTHON_ALL_VERSIONS[0], reuse_venv=True)
 def minimums(session: nox.Session) -> None:
     """Run the test suite against the lowest declared direct dependencies.
 
@@ -160,10 +169,10 @@ def minimums(session: nox.Session) -> None:
     to the oldest version its declared bound allows, so the test suite exercises the bounds
     themselves.
 
-    The session pins Python 3.10, the `requires-python` floor, because the oldest interpreter
+    The session uses the `requires-python` floor because the oldest interpreter
     combined with the oldest dependencies is the one combination nothing else in the project
     covers. Under `CI` the module sets `error_on_missing_interpreters`, without which a runner
-    that lacks Python 3.10 skips the session and reports success.
+    that lacks that interpreter skips the session and reports success.
 
     `preserve_lockfile` keeps the lockfile out of the resolution; read its caveat before running
     this session next to anything else in the same worktree.
@@ -199,19 +208,17 @@ def cpp_lint(session: nox.Session) -> None:
 
     _install_build_tools(session)
     session.install(
-        "clang-tools==1.2.0",
-        "cpp-linter==1.13.0",
+        "cpp-linter==2.0.0",
         "nanobind~=3.1.0",
         "z3-solver==5.1.0",
     )
-    session.run("clang-tools", "install", "clang-tidy", "--version", "21")
     installed_z3_output = session.run(
         "python",
         "-c",
         "import pathlib, z3; print(pathlib.Path(z3.__file__).parent)",
         silent=True,
     )
-    if not installed_z3_output:
+    if installed_z3_output in {None, ""}:
         session.error("Could not locate the installed Z3 package")
     installed_z3_root = Path(installed_z3_output.strip())
 
@@ -224,8 +231,7 @@ def cpp_lint(session: nox.Session) -> None:
             "-S",
             ".",
             "--preset",
-            "ci-tidy",
-            "-DSKBUILD_SABI_COMPONENT=Development.SABIModule",
+            "lint",
             f"-DZ3_ROOT={z3_root}",
             f"-DZ3_CXX_INCLUDE_DIRS={z3_root / 'include'}",
             f"-DZ3_LIBRARIES={z3_root / 'lib' / z3_library_name}",
@@ -235,13 +241,13 @@ def cpp_lint(session: nox.Session) -> None:
         linter_args = [
             "--style=",
             "--tidy-checks=",
-            "--database=build-ci-tidy",
+            "--database=build-lint",
             "--version=21",
             "--lines-changed-only=false",
             f"--files-changed-only={'false' if args.all_files else 'true'}",
             f"--ignore={'|'.join(CPP_LINT_IGNORED_PATHS)}",
-            "--file-annotations=false",
-            "--jobs=0",
+            "--file-annotations=true",
+            "--strict=true",
         ]
         if args.diff_base:
             linter_args.append(f"--diff-base={args.diff_base}")

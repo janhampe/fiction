@@ -26,7 +26,6 @@
 #include <cassert>
 #include <concepts>
 #include <stdexcept>
-#include <utility>
 
 namespace fiction::physical_design::path_finding
 {
@@ -81,10 +80,10 @@ class enumerate_all_paths_impl
         }
 
         layout_coordinate_path path{};
-        recursively_enumerate_all_paths(objective.source, objective.target, path);
-
-        // The public search consumes this implementation's result.
-        return std::move(collection);
+        /** @brief Collection of all enumerated paths. */
+        path_collection collection{};
+        recursively_enumerate_all_paths(objective.source, objective.target, path, collection);
+        return collection;
     }
 
   private:
@@ -106,10 +105,6 @@ class enumerate_all_paths_impl
      * Set of visited coordinates.
      */
     phmap::flat_hash_set<fiction::layouts::layout_base::coordinate> visited{};
-    /**
-     * Collection of all enumerated paths.
-     */
-    path_collection collection{};
     /**
      * Mark a coordinate as visited.
      *
@@ -146,10 +141,11 @@ class enumerate_all_paths_impl
      * @param src Source coordinate.
      * @param tgt Target coordinate.
      * @param p Current path to extend.
+     * @param collection Result collection to append completed paths to.
      */
     void recursively_enumerate_all_paths(const fiction::layouts::layout_base::coordinate& src,
                                          const fiction::layouts::layout_base::coordinate& tgt,
-                                         layout_coordinate_path&                          p)
+                                         layout_coordinate_path& p, path_collection& collection)
     {
         // mark source coordinate as visited and append it to the path
         mark_visited(src);
@@ -175,7 +171,7 @@ class enumerate_all_paths_impl
                 if (!is_visited(*next))
                 {
                     // recurse
-                    recursively_enumerate_all_paths(*next, tgt, p);
+                    recursively_enumerate_all_paths(*next, tgt, p, collection);
                 }
 
                 return;  // keep looping
@@ -212,15 +208,12 @@ class enumerate_all_paths_impl
  * The number of paths can grow exponentially with the layout size, as can the time and memory needed to enumerate and
  * store them.
  *
- * Paths do not pass obstructed coordinates or connections, except that the target is never obstructed. A coordinate
- * or connection is obstructed if the `obstructions` argument marks it or if the layout's `is_obstructed_coordinate`
- * or `is_obstructed_connection` reports it. Gate-level layouts report their occupied tiles and existing signal
- * connections, so paths in gate-level layouts avoid all placed gates and wires.
+ * The search combines the layout's obstructions with `obstructions`. Gate-level layouts also block occupied
+ * tiles and existing signal connections. The source and target may be blocked, but every directed connection
+ * along the path must be free, including the final step.
  *
- * If crossings are enabled in the parameters, paths in gate-level layouts may cross other wires on the crossing layer.
- * Wire crossings are only allowed over other wires and only if the crossing layer is not obstructed. Furthermore, it
- * is ensured that crossings do not run along another wire but cross only in a single point (orthogonal crossings +
- * knock-knees/double wires).
+ * With crossings enabled, the search can pass over a crossable wire on a free crossing layer. It can also
+ * reach a target on the crossing layer directly above a blocked tile, even if the tile holds no wire.
  *
  * In certain cases it might be desirable to enumerate regular coordinate paths even if the layout implements a clocking
  * interface. This can be achieved by static-casting the layout to a coordinate layout when calling this function:

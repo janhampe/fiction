@@ -123,11 +123,14 @@ class generate_edge_intersection_graph_impl
      */
     edge_intersection_graph run()
     {
+        /** @brief Graph of candidate paths and their intersections. */
+        edge_intersection_graph graph{};
+
         // measure runtime
         mockturtle::stopwatch stop{pst.time_total};
 
         std::ranges::for_each(objectives,
-                              [this](const auto& obj)
+                              [this, &graph](const auto& obj)
                               {
                                   /** @brief Candidate coordinate paths for the current routing objective. */
                                   path_collection paths{};
@@ -151,7 +154,7 @@ class generate_edge_intersection_graph_impl
                                                                   std::make_move_iterator(paths.end())};
 
                                   // assign a unique label to each path and create a corresponding node in the graph
-                                  initiate_objective_nodes(obj_paths,
+                                  initiate_objective_nodes(graph, obj_paths,
                                                            static_cast<std::size_t>(&obj - objectives.data()));
 
                                   // if there are no paths, the objective could not be fulfilled
@@ -163,10 +166,10 @@ class generate_edge_intersection_graph_impl
                                   {
                                       // since all paths of the same objective have intersections by definition, create
                                       // edges between all of them by iterating over all possible combinations of size 2
-                                      connect_clique(obj_paths);
+                                      connect_clique(graph, obj_paths);
                                   }
                                   // for each previously stored path, create an edge if there is an intersection
-                                  create_intersection_edges(obj_paths);
+                                  create_intersection_edges(graph, obj_paths);
 
                                   // add the collection to all paths gathered thus far
                                   all_paths.insert(all_paths.end(), std::make_move_iterator(obj_paths.begin()),
@@ -177,8 +180,7 @@ class generate_edge_intersection_graph_impl
         pst.num_vertices = graph.size_vertices();
         pst.num_edges    = graph.size_edges();
 
-        // The one-shot implementation transfers its completed graph.
-        return std::move(graph);
+        return graph;
     }
 
   private:
@@ -189,7 +191,7 @@ class generate_edge_intersection_graph_impl
     /**
      * The routing objectives.
      */
-    const std::vector<routing_objective> objectives;
+    const std::vector<routing_objective>& objectives;
     /**
      * Parameters.
      */
@@ -199,10 +201,6 @@ class generate_edge_intersection_graph_impl
      */
     generate_edge_intersection_graph_stats& pst;
     /**
-     * The edge intersection graph to be created.
-     */
-    edge_intersection_graph graph{};
-    /**
      * IDs for nodes and edges.
      */
     std::size_t node_id{0}, edge_id{0};
@@ -211,20 +209,24 @@ class generate_edge_intersection_graph_impl
     {
       public:
         /**
-         * @brief Check whether this path shares an interior coordinate of the other path.
+         * @brief Check whether a shared coordinate is interior to either path.
          *
          * @param other The other path.
-         * @return `true` iff this path contains an interior coordinate of the other path.
+         * @return `true` if the paths intersect beyond their shared endpoints.
          */
         [[nodiscard]] bool has_intersection_with(const layout_coordinate_path& other) const noexcept
         {
-            if (other.size() <= 2)
-            {
-                return false;
-            }
             // Pairwise scanning costs O(|p||q|); long-route workloads can use a query-local coordinate index.
-            return std::ranges::find_first_of(std::cbegin(other) + 1, std::cend(other) - 1, std::cbegin(*this),
-                                              std::cend(*this)) != std::cend(other) - 1;
+            return std::ranges::any_of(other,
+                                       [this, &other](const auto& c)
+                                       {
+                                           if ((c == other.front() || c == other.back()) &&
+                                               (c == front() || c == back()))
+                                           {
+                                               return false;
+                                           }
+                                           return std::ranges::find(*this, c) != cend();
+                                       });
         }
         /**
          * @brief Check for a shared segment, allowing single-tile intersections as crossings.
@@ -266,16 +268,18 @@ class generate_edge_intersection_graph_impl
      * Since each path of the same objective belongs to a clique in the final graph, this function
      * additionally stores their node IDs in the statistics.
      *
+     * @param graph Graph to add the nodes to.
      * @param objective_paths Collection of paths belonging to the same objective.
      * @param objective_index Index of the routing objective.
      * @throws std::bad_alloc If storage allocation fails.
      */
-    void initiate_objective_nodes(std::vector<clk_path>& objective_paths, const std::size_t objective_index)
+    void initiate_objective_nodes(edge_intersection_graph& graph, std::vector<clk_path>& objective_paths,
+                                  const std::size_t objective_index)
     {
         std::vector<std::size_t> clique{};
 
         std::ranges::for_each(objective_paths,
-                              [this, &clique, objective_index](auto& p)
+                              [this, &graph, &clique, objective_index](auto& p)
                               {
                                   p.label = node_id++;
                                   graph.insert_vertex(p.label, p);
@@ -292,13 +296,14 @@ class generate_edge_intersection_graph_impl
      * Given a collection of paths belonging to the same objective, this function creates edges in the edge intersection
      * graph between each pair of corresponding nodes, thus, forming a clique (complete sub-graph).
      *
+     * @param graph Graph to add the edges to.
      * @param objective_paths Collection of paths belonging to the same objective.
      * @throws std::bad_alloc If storage allocation fails.
      */
-    void connect_clique(std::vector<clk_path>& objective_paths)
+    void connect_clique(edge_intersection_graph& graph, std::vector<clk_path>& objective_paths)
     {
         combinations::for_each_combination(objective_paths.begin(), objective_paths.begin() + 2, objective_paths.end(),
-                                           [this](const auto begin, [[maybe_unused]] const auto end)
+                                           [this, &graph](const auto begin, [[maybe_unused]] const auto end)
                                            {
                                                graph.insert_edge(begin->label, (begin + 1)->label, edge_id++);
 
@@ -310,16 +315,17 @@ class generate_edge_intersection_graph_impl
      * graph between each corresponding node and all of the already existing nodes that represent paths that intersect
      * with it, i.e., that share at least one coordinate.
      *
+     * @param graph Graph to add the edges to.
      * @param objective_paths Collection of paths belonging to the same objective.
      * @throws std::bad_alloc If storage allocation fails.
      */
-    void create_intersection_edges(std::vector<clk_path>& objective_paths)
+    void create_intersection_edges(edge_intersection_graph& graph, std::vector<clk_path>& objective_paths)
     {
         std::ranges::for_each(objective_paths,
-                              [this](const auto& obj_p)
+                              [this, &graph](const auto& obj_p)
                               {
                                   std::ranges::for_each(all_paths,
-                                                        [this, &obj_p](const auto& stored_p)
+                                                        [this, &graph, &obj_p](const auto& stored_p)
                                                         {
                                                             if (ps.crossings ? obj_p.has_overlap_with(stored_p) :
                                                                                obj_p.has_intersection_with(stored_p))
@@ -337,9 +343,9 @@ class generate_edge_intersection_graph_impl
 /**
  * Creates an edge intersection graph of all paths that satisfy a given list of routing objectives. That is, this
  * function generates an undirected graph whose nodes represent paths in the given layout and whose edges represent
- * intersections of these paths. An intersection is understood as the non-disjunction of paths, i.e., they share at
- * least one coordinate. To generate the paths for the routing objectives, all possible paths from source to target in
- * the layout are enumerated while taking obstructions into consideration. The given layout must be clocked.
+ * conflicts between them. Paths for one objective form a clique. With crossings disabled, paths for different
+ * objectives conflict when a shared coordinate is interior to either path. Path enumeration respects the layout's
+ * clocking scheme and obstructions.
  * An explicit zero path limit creates no candidate paths and counts each objective as unroutable without checking
  * endpoint bounds.
  *
@@ -362,12 +368,12 @@ edge_intersection_graph generate_edge_intersection_graph(const layouts::gate_lay
 
     detail::generate_edge_intersection_graph_impl<layouts::gate_layout<Geometry>> p{lyt, objectives, ps, st};
 
-    /** @brief Completed intersection graph retained while statistics are copied. */
+    /** @brief Completed intersection graph retained while statistics are transferred to the caller. */
     auto result = p.run();
 
     if (pst)
     {
-        *pst = st;
+        *pst = std::move(st);
     }
 
     return result;

@@ -1,5 +1,8 @@
 # AGENTS.md — `pyfiction` bindings
 
+Use these instructions for binding sources, public `mnt.pyfiction` module
+wiring, stubs, and binding docstrings.
+
 The Python bindings use **nanobind**, with one translation unit per binding to keep
 compile time and memory usage manageable. `docs/getting_started.md` §"Bindings
 Architecture" describes the layout in full; read it before adding a binding.
@@ -28,7 +31,7 @@ A new binding:
 3. Needs nothing else if its directory already exists. A new nested namespace also gets a
    `pyfiction::def_submodule` call in the `NB_MODULE` block of its top-level
    `register_<namespace>.cpp`. A new top-level namespace also goes into the module list
-   of `bindings/CMakeLists.txt`, `python/mnt/pyfiction/__init__.py`, and `nox -s stubs`.
+   of `bindings/CMakeLists.txt`, `python/mnt/pyfiction/__init__.py`, and `uvx nox -s stubs`.
 4. Names types of other modules only if its `NB_MODULE` block imports them with
    `nanobind::module_::import_("mnt.pyfiction.<module>")`. Keep the imports acyclic: the
    modules form the chain in the list of `bindings/CMakeLists.txt`, and a module imports
@@ -38,18 +41,19 @@ A new binding:
    copy of the exception's type information, and macOS does not match the copies. An
    exception whose Python class lives in another module is raised through that class, as
    `physical_design` does for `high_degree_fanin_exception`.
-6. Comes with regenerated stubs: run `nox -s stubs` and commit the `.pyi` changes. CI
+6. Comes with regenerated stubs. Run `uvx nox -s stubs` and commit the `.pyi` changes. CI
    fails when the committed stubs differ from the generated ones. Where stubgen cannot infer a
    type, state it at the binding with `nanobind::sig`, or `nanobind::for_getter` and
    `nanobind::for_setter` on a property.
 
-Never:
+## Build discovery and generated files
 
-- Add source files to a manual list in `CMakeLists.txt`. `file(GLOB_RECURSE ...)` picks
-  them up.
-- Edit the `.pyi` files by hand, or rewrite them in `nox -s stubs`. Fix the binding, or its
-  docstring, and regenerate.
-- Edit `include/pyfiction/pybind11_mkdoc_docstrings.hpp` by hand. It is generated from the
-  Doxygen comments in `include/fiction/`, and keeps its historical name. CI's
-  `🐍 Docstrings` job regenerates it and fails when the committed file differs; take the
-  replacement from that job's `pyfiction-docstrings` artifact.
+- Name parameters with `nb::arg` and use explicit imports in Python examples.
+- Let `file(GLOB_RECURSE ...)` discover binding sources.
+- Fix bindings or docstrings at the source and regenerate the `.pyi` files. Keep
+  manual edits and post-processing out of the generated stubs.
+- Write Google-style Python docstrings as raw string literals in the bindings.
+  Match each overload's Python keywords, return values, and exceptions.
+- Check the corresponding C++ Doxygen comments whenever you edit Python help
+  and vice versa. Update both in the same change for shared behavior, including
+  units, defaults, valid ranges, side effects, and failure conditions.
