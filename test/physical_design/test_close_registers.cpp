@@ -269,6 +269,17 @@ void check_return_wires(const closed_layout& closed)
 {
     const auto& lyt = closed.layout;
 
+    // no two unused rows lie above the highest return wire
+    auto top = static_cast<int32_t>(lyt.height());
+    for (const auto& r : closed.registers)
+    {
+        for (const auto& t : r.return_wire)
+        {
+            top = std::min(top, static_cast<int32_t>(t.y));
+        }
+    }
+    CHECK(top <= 1);
+
     for (const auto& r : closed.registers)
     {
         CAPTURE(r.name);
@@ -502,9 +513,9 @@ TEST_CASE("Closing registers finds the split with the shortest loops", "[close-r
         GENERATE(table<std::string, sequential_network, int32_t, uint64_t, uint32_t>({
             {"4-stage shift register moved right", shift_register(4), 6, 28 * 26, 84},
             {"5-stage shift register", shift_register(5), 0, 30 * 30, 96},
-            {"9-stage shift register", shift_register(9), 0, 52 * 48, 160},
+            {"9-stage shift register", shift_register(9), 0, 52 * 46, 160},
             {"16-stage shift register", shift_register(16), 0, 98 * 74, 292},
-            {"7-bit word moved right", delay_line_word(7), 14, 64 * 137, 324},
+            {"7-bit word moved right", delay_line_word(7), 14, 64 * 135, 324},
         }));
     CAPTURE(name);
 

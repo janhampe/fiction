@@ -355,17 +355,6 @@ struct flat_start
     return lane;
 }
 /**
- * Rounds `value` down to a multiple of `unit`.
- *
- * @param value Nonnegative value.
- * @param unit Positive unit.
- * @return The largest multiple of `unit` that is at most `value`.
- */
-[[nodiscard]] constexpr int32_t round_down(const int32_t value, const int32_t unit) noexcept
-{
-    return (value / unit) * unit;
-}
-/**
  * What a wire to the edge of a layout finds on a tile.
  */
 enum class edge_tile : uint8_t
@@ -864,7 +853,7 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
             return static_cast<int64_t>(right - left + 1) * static_cast<int64_t>(bottom - drop + 1);
         }
     };
-    const auto measure = [width, period](const routing& r)
+    const auto measure = [width](const routing& r)
     {
         extent e{.left = 0, .right = width - 1, .drop = 0, .bottom = 0};
         auto   top = std::numeric_limits<int32_t>::max();
@@ -878,8 +867,8 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
                 e.right = std::max(e.right, static_cast<int32_t>(t.x));
             }
         }
-        // the unused rows above the highest return wire are dropped
-        e.drop = detail::round_down(top, period);
+        // drop the unused rows above the highest return wire; an even number keeps the offset of the shifted rows
+        e.drop = top - (top % 2);
         return e;
     };
 
@@ -944,8 +933,8 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
     auto& out = result.layout;
     out.resize({best_extent.right + shift_x + 1, best_extent.bottom - best_extent.drop + 1, lyt.layers()});
 
-    // the contents move down by at least one period, so starting at the bottom row leaves every target free; ground
-    // tiles move before the crossings above them
+    // the contents move down, so starting at the bottom row leaves every target free; ground tiles move before the
+    // crossings above them
     std::vector<layouts::layout_object_id> objects{};
     out.foreach_object([&objects](const auto& id) { objects.push_back(id); });
     std::ranges::sort(objects,
