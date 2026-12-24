@@ -28,14 +28,15 @@
 
 #include <algorithm>
 #include <array>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <optional>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -367,8 +368,7 @@ struct sideways_run
         {
             const auto up = current.y > row;
             const auto e  = neighbor(up ? frame.north_east(current) : frame.south_east(current));
-            const auto w  = neighbor(up ? frame.north_west(current) : frame.south_west(current));
-            step(std::abs(e.x - x) <= std::abs(w.x - x) ? e : w);
+            step(e.x <= x ? e : neighbor(up ? frame.north_west(current) : frame.south_west(current)));
         }
     };
 
@@ -478,15 +478,6 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
     const auto last  = std::min(static_cast<int32_t>(lyt.width()) - 1, static_cast<int32_t>(start.x) + window);
     const auto span  = static_cast<std::size_t>(last - first) + 1;
 
-    // the step in direction 0 goes west, the step in direction 1 east
-    const auto step = [&lyt, upward](const coordinate& c, const uint8_t direction)
-    {
-        if (upward)
-        {
-            return direction == 0 ? lyt.north_west(c) : lyt.north_east(c);
-        }
-        return direction == 0 ? lyt.south_west(c) : lyt.south_east(c);
-    };
     // whether the step into `c` in `direction` finds an empty tile, or a return wire to cross if `crossing` is `true`
     const auto passable = [&grid, upward](const coordinate& c, const uint8_t direction, const bool crossing)
     {
@@ -502,14 +493,18 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
 
     constexpr auto unreachable = std::numeric_limits<int64_t>::max();
     // per row and column, the smallest sum of distances from the column of `start`, and the column of the row before
-    std::vector<std::vector<std::pair<int64_t, int32_t>>> table(
-        static_cast<std::size_t>(rows) + 1, std::vector<std::pair<int64_t, int32_t>>(span, {unreachable, 0}));
+    std::vector<std::vector<std::pair<int64_t, int32_t>>> table{{span, {unreachable, 0}}};
     const auto at               = [first](const int32_t x) { return static_cast<std::size_t>(x - first); };
     table[0][at(start.x)].first = 0;
 
     for (int32_t row = 0; row < rows; ++row)
     {
-        const auto y = upward ? start.y - row : start.y + row;
+        const auto y      = upward ? start.y - row : start.y + row;
+        const auto next_y = upward ? y - 1 : y + 1;
+        // the step in direction 0 goes west, the step in direction 1 east; the row decides by how many columns
+        const auto west = neighbor(upward ? lyt.north_west({1, y}) : lyt.south_west({1, y})).x - 1;
+        table.emplace_back(span, std::pair<int64_t, int32_t>{unreachable, 0});
+        bool reached = false;
         for (auto x = first; x <= last; ++x)
         {
             const auto cost = table[static_cast<std::size_t>(row)][at(x)].first;
@@ -519,28 +514,28 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
             }
             for (uint8_t direction = 0; direction < 2; ++direction)
             {
-                const auto next = step(coordinate{x, y}, direction);
-                if (!next || next->x < first || next->x > last || !passable(*next, direction, row + 1 < rows))
+                const auto next = x + west + direction;
+                if (next < first || next > last || !passable({next, next_y}, direction, row + 1 < rows))
                 {
                     continue;
                 }
-                auto&      n         = table[static_cast<std::size_t>(row) + 1][at(next->x)];
-                const auto next_cost = cost + std::abs(static_cast<int64_t>(next->x) - start.x);
+                auto&      n         = table[static_cast<std::size_t>(row) + 1][at(next)];
+                const auto next_cost = cost + std::abs(static_cast<int64_t>(next) - start.x);
                 if (next_cost < n.first)
                 {
-                    n = {next_cost, x};
+                    n       = {next_cost, x};
+                    reached = true;
                 }
             }
         }
+        if (!reached)
+        {
+            return std::nullopt;
+        }
     }
 
-    const auto& edge = table[static_cast<std::size_t>(rows)];
-    const auto  best = std::ranges::min_element(edge, {}, [](const auto& e) { return e.first; });
-    if (best->first == unreachable)
-    {
-        return std::nullopt;
-    }
-
+    const auto&             edge = table[static_cast<std::size_t>(rows)];
+    const auto              best = std::ranges::min_element(edge, {}, [](const auto& e) { return e.first; });
     std::vector<coordinate> tiles(static_cast<std::size_t>(rows));
     auto                    x = first + static_cast<int32_t>(std::distance(edge.cbegin(), best));
     for (auto row = rows; row > 0; --row)
@@ -668,36 +663,154 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
 
     const int32_t period = phases % 2 == 0 ? phases : 2 * phases;
 
-    const auto loop_length = [height](const detail::return_lane& lane)
-    { return static_cast<uint32_t>(height + static_cast<int32_t>(lane.tiles.size())); };
+    // how a lane is lengthened; index 0 of the arrays stands for the part below the layout, 1 for the part above
+    struct padding
+    {
+        std::vector<int32_t>   depths;
+        std::array<bool, 2>    detour_rows{};
+        std::array<int32_t, 2> detours{};
 
-    /**
-     * The return wires of one split into sides, padded to equal lengths.
-     */
+        [[nodiscard]] std::strong_ordering operator<=>(const padding&) const = default;
+    };
+    // everything that the tiles of a lane depend on
+    struct lane_request
+    {
+        std::size_t index{0};
+        // whether the lane runs around the left side, which is routed in a mirrored frame
+        bool    left{false};
+        int32_t column{0};
+        // the rows that the straight parts have to reach, in frame coordinates
+        std::array<std::optional<int32_t>, 2> rows{};
+        padding                               pad{};
+
+        [[nodiscard]] std::strong_ordering operator<=>(const lane_request&) const = default;
+    };
+    // what the split search needs to know about a lane; `top` and `bottom` include rows kept free for detours
+    struct lane_summary
+    {
+        uint32_t               loop_length{0};
+        int32_t                top{0};
+        int32_t                bottom{0};
+        std::vector<int32_t>   max_depths;
+        std::array<int32_t, 2> level_steps{};
+        // the smallest and the largest coordinates of the tiles
+        coordinate first;
+        coordinate last;
+    };
+    using routed_lane = std::map<lane_request, lane_summary>::value_type;
+
     struct routing
     {
-        /**
-         * One lane per register, in coordinates of the layout moved down by `margin` rows; tiles left of the layout
-         * have negative x-coordinates.
-         */
-        std::vector<detail::return_lane> lanes;
-        /**
-         * Common loop length.
-         */
-        uint32_t target{0};
-        /**
-         * Rows above the layout in the routing frame.
-         */
-        int32_t margin{0};
-        /**
-         * Longest loop on the left and on the right side before the padding, or 0 for an empty side.
-         */
-        uint32_t longest_left{0};
-        uint32_t longest_right{0};
-        /**
-         * Whether the loops are padded to `target`; otherwise, `lanes` holds the return wires without padding.
-         */
-        bool padded{false};
+        // number of registers around the left side, namely those with the leftmost pins
+        std::size_t                     k{0};
+        std::vector<padding>            paddings{};
+        std::vector<const routed_lane*> lanes{};
+        uint32_t                        target{0};
+        uint32_t                        longest_left{0};
+        uint32_t                        longest_right{0};
+        bool                            padded{false};
+    };
+
+    // a frame that is large enough in every direction; rows move by a multiple of the period, which keeps the row
+    // clocking and the offset of the shifted rows
+    const int32_t                   margin = period * 1'000'000;
+    const layouts::hexagonal_layout frame{lyt.get_arrangement(), {margin, height + (2 * margin) + 1, 1}};
+
+    // routes one lane; the tiles are relative to the layout, moved down by `margin`
+    const auto route_lane = [&](const lane_request& request)
+    {
+        // mirroring x around the layout and moving one row down maps the grid onto itself
+        const auto shift    = request.left ? 1 : 0;
+        const auto mirror   = [&](const int32_t x) { return request.left ? width - 1 - x : x; };
+        const auto to_frame = [&](const coordinate& c) { return coordinate{mirror(c.x), c.y + margin + shift}; };
+        // the first column clear of the pins between `from` and the side of the lane
+        const auto clear = [&mirror](const std::vector<int32_t>& xs, const int32_t from)
+        {
+            auto column = from;
+            for (const auto x : xs)
+            {
+                if (const auto f = mirror(x); f > from)
+                {
+                    column = std::max(column, f + 1);
+                }
+            }
+            return column;
+        };
+
+        const auto& pad    = request.pad;
+        const auto  input  = to_frame(pins[request.index].input_tile);
+        const auto  output = to_frame(pins[request.index].output_tile);
+        auto        lane   = detail::route_return_lane(frame, input, output, request.column,
+                                                       {
+                                                           .column     = clear(bottom_pins, input.x),
+                                                           .row        = request.rows[0].value_or(input.y + 1),
+                                                           .detour_row = pad.detour_rows[0],
+                                                           .detours    = pad.detours[0],
+                                                       },
+                                                       {
+                                                           .column     = clear(top_pins, output.x),
+                                                           .row        = request.rows[1].value_or(output.y - 1),
+                                                           .detour_row = pad.detour_rows[1],
+                                                           .detours    = pad.detours[1],
+                                                       },
+                                                       period, pad.depths);
+        for (auto& t : lane.tiles)
+        {
+            t = coordinate{mirror(t.x), t.y - shift};
+        }
+        return lane;
+    };
+
+    // most lanes stay the same from one padding round or split to the next
+    std::map<lane_request, lane_summary> routed{};
+
+    const auto find_lane = [&](const lane_request& request) -> const routed_lane*
+    {
+        if (const auto it = routed.find(request); it != routed.cend())
+        {
+            return &*it;
+        }
+        const auto   lane = route_lane(request);
+        lane_summary summary{
+            .loop_length = static_cast<uint32_t>(height + static_cast<int32_t>(lane.tiles.size())),
+            .top         = lane.top,
+            .bottom      = lane.bottom,
+            .max_depths  = lane.max_depths,
+            .level_steps = lane.level_steps,
+            .first       = lane.tiles.front(),
+            .last        = lane.tiles.front(),
+        };
+        for (const auto& t : lane.tiles)
+        {
+            summary.first = {std::min(summary.first.x, t.x), std::min(summary.first.y, t.y)};
+            summary.last  = {std::max(summary.last.x, t.x), std::max(summary.last.y, t.y)};
+        }
+        return &*routed.emplace(request, std::move(summary)).first;
+    };
+
+    // routes all lanes of `r` with their paddings, each side from the inside out
+    const auto route = [&](routing& r)
+    {
+        r.lanes.resize(registers.size());
+        for (const auto left : {false, true})
+        {
+            lane_request request{.left = left, .column = width + static_cast<int32_t>(ps.gap)};
+            for (std::size_t j = 0; j < (left ? r.k : registers.size() - r.k); ++j)
+            {
+                request.index = left ? by_input[j] : by_input[registers.size() - 1 - j];
+                request.pad   = r.paddings[request.index];
+
+                const auto* lane       = find_lane(request);
+                r.lanes[request.index] = lane;
+
+                // each meander widens its lane by two columns
+                request.column += static_cast<int32_t>(ps.spacing + (2 * request.pad.depths.size()));
+                request.rows = {
+                    lane->second.bottom + static_cast<int32_t>(ps.spacing),
+                    lane->second.top - static_cast<int32_t>(ps.spacing),
+                };
+            }
+        }
     };
 
     // the multiple of the period that is at least `length`
@@ -711,118 +824,16 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
     const auto bound = [&round_up](const routing& r) { return round_up(std::max(r.longest_left, r.longest_right)); };
 
     // routes the `k` registers with the leftmost pins around the left side and the others around the right side, and
-    // pads the loops unless their bound exceeds `limit`; the left side is routed in a mirrored frame
+    // chooses the paddings unless the bound of the loops exceeds `limit`
     const auto split = [&](const std::size_t k, const uint32_t limit)
     {
-        // the lanes of each side from the inside out
-        const std::vector<std::size_t> left(by_input.cbegin(), by_input.cbegin() + static_cast<std::ptrdiff_t>(k));
-        const std::vector<std::size_t> right(by_input.crbegin(), by_input.crend() - static_cast<std::ptrdiff_t>(k));
-        std::vector<bool>              mirrored(registers.size(), false);
-        for (const auto i : left)
-        {
-            mirrored[i] = true;
-        }
-
-        // how each lane is lengthened; index 0 of the arrays stands for the part below the layout, 1 for the part above
-        struct padding
-        {
-            std::vector<int32_t>   depths;
-            std::array<bool, 2>    detour_rows{};
-            std::array<int32_t, 2> detours{};
-        };
-        std::vector<padding> paddings(registers.size());
-        routing              r{.lanes = std::vector<detail::return_lane>(registers.size())};
-
-        const auto route = [&]
-        {
-            // the rising column of each lane, from the inside out; each meander widens its lane by two columns
-            std::vector<int32_t> columns(registers.size());
-            int32_t              outermost = width;
-            for (const auto* side : {&right, &left})
-            {
-                auto column = width + static_cast<int32_t>(ps.gap);
-                for (const auto i : *side)
-                {
-                    columns[i] = column;
-                    column += static_cast<int32_t>(ps.spacing + (2 * paddings[i].depths.size()));
-                }
-                if (!side->empty())
-                {
-                    outermost = std::max(outermost, columns[side->back()] +
-                                                        static_cast<int32_t>(2 * paddings[side->back()].depths.size()));
-                }
-            }
-
-            // a frame that is large enough in every direction; rows move by multiples of the period, which keeps the
-            // row clocking and the offset of the shifted rows
-            r.margin = (((2 * (outermost + period + 2)) / period) + 1) * period;
-            const layouts::hexagonal_layout frame{lyt.get_arrangement(),
-                                                  {outermost + period + 4, height + (2 * r.margin) + 1, 1}};
-
-            for (const auto* side : {&right, &left})
-            {
-                // the rows that the straight parts of the next lane outwards have to reach, in frame coordinates
-                std::optional<int32_t> above{};
-                std::optional<int32_t> below{};
-                for (const auto i : *side)
-                {
-                    // mirroring x around the layout and moving one row down maps the grid onto itself
-                    const auto shift    = mirrored[i] ? 1 : 0;
-                    const auto to_frame = [&](const coordinate& c)
-                    { return coordinate{mirrored[i] ? width - 1 - c.x : c.x, c.y + r.margin + shift}; };
-                    // the first column clear of the pins between `from` and the side of the lane
-                    const auto clear = [&](const std::vector<int32_t>& xs, const int32_t from)
-                    {
-                        auto column = from;
-                        for (const auto x : xs)
-                        {
-                            if (const auto f = mirrored[i] ? width - 1 - x : x; f > from)
-                            {
-                                column = std::max(column, f + 1);
-                            }
-                        }
-                        return column;
-                    };
-
-                    const auto& pad    = paddings[i];
-                    const auto  input  = to_frame(pins[i].input_tile);
-                    const auto  output = to_frame(pins[i].output_tile);
-                    auto        lane   = detail::route_return_lane(frame, input, output, columns[i],
-                                                                   {
-                                                                       .column     = clear(bottom_pins, input.x),
-                                                                       .row        = below.value_or(input.y + 1),
-                                                                       .detour_row = pad.detour_rows[0],
-                                                                       .detours    = pad.detours[0],
-                                                                   },
-                                                                   {
-                                                                       .column     = clear(top_pins, output.x),
-                                                                       .row        = above.value_or(output.y - 1),
-                                                                       .detour_row = pad.detour_rows[1],
-                                                                       .detours    = pad.detours[1],
-                                                                   },
-                                                                   period, pad.depths);
-                    above              = lane.top - static_cast<int32_t>(ps.spacing);
-                    below              = lane.bottom + static_cast<int32_t>(ps.spacing);
-
-                    if (mirrored[i])
-                    {
-                        for (auto& t : lane.tiles)
-                        {
-                            t = coordinate{width - 1 - t.x, t.y - shift};
-                        }
-                        lane.top -= shift;
-                        lane.bottom -= shift;
-                    }
-                    r.lanes[i] = std::move(lane);
-                }
-            }
-        };
+        routing r{.k = k, .paddings = std::vector<padding>(registers.size())};
 
         // chooses the meander depths and detours that lengthen lane `i` by `missing` tiles, if its padding allows
         const auto pad = [&](const std::size_t i, int32_t missing)
         {
-            const auto& lane = r.lanes[i];
-            auto&       p    = paddings[i];
+            const auto& lane = r.lanes[i]->second;
+            auto&       p    = r.paddings[i];
             for (std::size_t m = 0; m < p.depths.size(); ++m)
             {
                 p.depths[m] = std::min(missing / 2, lane.max_depths[m]);
@@ -843,11 +854,11 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
 
         // meanders and detour rows lengthen the outer lanes, so they are added until every lane can reach the longest
         // loop
-        route();
-        for (std::size_t i = 0; i < r.lanes.size(); ++i)
+        route(r);
+        for (const auto* lane : r.lanes)
         {
-            auto& longest = mirrored[i] ? r.longest_left : r.longest_right;
-            longest       = std::max(longest, loop_length(r.lanes[i]));
+            auto& longest = lane->first.left ? r.longest_left : r.longest_right;
+            longest       = std::max(longest, lane->second.loop_length);
         }
         if (bound(r) > limit)
         {
@@ -865,33 +876,33 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
             // the first round uses the return wires without padding
             if (round > 0)
             {
-                for (auto& p : paddings)
+                for (auto& p : r.paddings)
                 {
                     std::ranges::fill(p.depths, 0);
                     p.detours = {};
                 }
-                route();
+                route(r);
             }
 
             r.target = 0;
-            for (const auto& lane : r.lanes)
+            for (const auto* lane : r.lanes)
             {
-                r.target = std::max(r.target, loop_length(lane));
+                r.target = std::max(r.target, lane->second.loop_length);
             }
             r.target = round_up(r.target);
 
             bool done = true;
             for (std::size_t i = 0; i < r.lanes.size(); ++i)
             {
-                if (pad(i, static_cast<int32_t>(r.target - loop_length(r.lanes[i]))))
+                if (pad(i, static_cast<int32_t>(r.target - r.lanes[i]->second.loop_length)))
                 {
                     continue;
                 }
                 done = false;
 
                 // a detour row costs the outer lanes less than a meander
-                auto&       p     = paddings[i];
-                const auto& steps = r.lanes[i].level_steps;
+                auto&       p     = r.paddings[i];
+                const auto& steps = r.lanes[i]->second.level_steps;
                 if (!p.detour_rows[0] && steps[0] > 0)
                 {
                     p.detour_rows[0] = true;
@@ -910,17 +921,6 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
                 break;
             }
         }
-        route();
-
-        for (std::size_t i = 0; i < r.lanes.size(); ++i)
-        {
-            if (loop_length(r.lanes[i]) != r.target)
-            {
-                throw std::logic_error(fmt::format("the loop of register '{}' is {} instead of {} phases long",
-                                                   registers[i].pi_name, loop_length(r.lanes[i]), r.target));
-            }
-        }
-
         r.padded = true;
         return r;
     };
@@ -938,19 +938,25 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
             return static_cast<int64_t>(right - left + 1) * static_cast<int64_t>(bottom - drop + 1);
         }
     };
-    const auto measure = [width](const routing& r)
+    // routes the lanes of `r` with their final paddings and measures them
+    const auto measure = [&](routing& r)
     {
+        route(r);
+
         extent e{.left = 0, .right = width - 1, .drop = 0, .bottom = 0};
         auto   top = std::numeric_limits<int32_t>::max();
-        for (const auto& lane : r.lanes)
+        for (const auto* lane : r.lanes)
         {
-            for (const auto& t : lane.tiles)
+            const auto& [request, summary] = *lane;
+            if (summary.loop_length != r.target)
             {
-                top      = std::min(top, static_cast<int32_t>(t.y));
-                e.bottom = std::max(e.bottom, static_cast<int32_t>(t.y));
-                e.left   = std::min(e.left, static_cast<int32_t>(t.x));
-                e.right  = std::max(e.right, static_cast<int32_t>(t.x));
+                throw std::logic_error(fmt::format("the loop of register '{}' is {} instead of {} phases long",
+                                                   registers[request.index].pi_name, summary.loop_length, r.target));
             }
+            top      = std::min(top, summary.first.y);
+            e.bottom = std::max(e.bottom, summary.last.y);
+            e.left   = std::min(e.left, summary.first.x);
+            e.right  = std::max(e.right, summary.last.x);
         }
         // drop the unused rows above the highest return wire; an even number keeps the offset of the shifted rows
         e.drop = top - (top % 2);
@@ -975,9 +981,7 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
         }
     }
 
-    std::size_t best_k      = first;
-    auto        best        = split(best_k, std::numeric_limits<uint32_t>::max());
-    auto        best_extent = measure(best);
+    auto best = split(first, std::numeric_limits<uint32_t>::max());
     // tries the split `k`; returns false if its loops are longer than the best so far, which ends the walk; this
     // assumes that the loop length falls and then rises across the splits, which is not proven; trying every split is
     // exact
@@ -988,14 +992,16 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
         {
             return false;
         }
-        const auto e = measure(candidate);
-        if (candidate.target < best.target ||
-            (candidate.target == best.target &&
-             (e.area() < best_extent.area() || (e.area() == best_extent.area() && k < best_k))))
+        // equally long loops: the smaller area wins, then the smaller `k`
+        const auto better = [&]
         {
-            best        = std::move(candidate);
-            best_extent = e;
-            best_k      = k;
+            const auto area      = measure(candidate).area();
+            const auto best_area = measure(best).area();
+            return area < best_area || (area == best_area && k < best.k);
+        };
+        if (candidate.target < best.target || better())
+        {
+            best = std::move(candidate);
         }
         return true;
     };
@@ -1004,12 +1010,15 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
     for (auto k = first + 1; k <= registers.size() && try_split(k); ++k)
     {}
 
-    auto&      lanes   = best.lanes;
-    const auto shift_x = -best_extent.left;
-    const auto shift_y = best.margin - best_extent.drop;
-    for (auto& lane : lanes)
+    const auto best_extent = measure(best);
+    const auto shift_x     = -best_extent.left;
+    const auto shift_y     = margin - best_extent.drop;
+
+    std::vector<std::vector<coordinate>> return_wires{};
+    for (const auto* lane : best.lanes)
     {
-        for (auto& t : lane.tiles)
+        return_wires.push_back(route_lane(lane->first).tiles);
+        for (auto& t : return_wires.back())
         {
             t = coordinate{t.x + shift_x, t.y - best_extent.drop};
         }
@@ -1020,46 +1029,55 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
 
     // the contents move down, so starting at the bottom row leaves every target free; ground tiles move before the
     // crossings above them
-    std::vector<layouts::layout_object_id> objects{};
-    out.foreach_object([&objects](const auto& id) { objects.push_back(id); });
-    std::ranges::sort(objects,
-                      [&out](const auto& a, const auto& b)
-                      {
-                          const auto ta = out.get_tile(a);
-                          const auto tb = out.get_tile(b);
-                          return ta.y != tb.y ? ta.y > tb.y : ta.z < tb.z;
-                      });
-    for (const auto& id : objects)
+    std::vector<std::pair<coordinate, layouts::layout_object_id>> objects{};
+    out.foreach_object([&objects, &out](const auto& id) { objects.emplace_back(out.get_tile(id), id); });
+    std::ranges::sort(objects, [](const auto& a, const auto& b)
+                      { return a.first.y != b.first.y ? a.first.y > b.first.y : a.first.z < b.first.z; });
+    for (const auto& [t, id] : objects)
     {
-        const auto t = out.get_tile(id);
         out.move_object(id, {t.x + shift_x, t.y + shift_y, t.z});
     }
 
-    std::set<coordinate> used{};
-    for (const auto& lane : lanes)
+    detail::edge_grid grid{
+        .width = static_cast<int32_t>(out.width()),
+        .tiles = std::vector<detail::edge_tile>(static_cast<std::size_t>(out.width()) * out.height(),
+                                                detail::edge_tile::EMPTY),
+    };
+    out.foreach_object([&grid, &out](const auto& id) { grid[out.get_tile(id)] = detail::edge_tile::BLOCKED; });
+    for (std::size_t i = 0; i < return_wires.size(); ++i)
     {
-        for (const auto& t : lane.tiles)
+        const auto& return_wire = return_wires[i];
+        for (std::size_t j = 0; j < return_wire.size(); ++j)
         {
-            for (auto z = 0u; z < out.layers(); ++z)
+            const auto& t = return_wire[j];
+            if (grid[t] != detail::edge_tile::EMPTY)
             {
-                if (out.find_object({t.x, t.y, static_cast<int32_t>(z)}).has_value())
-                {
-                    throw std::logic_error(
-                        fmt::format("a return wire collides with the object at ({},{},{})", t.x, t.y, z));
-                }
+                throw std::logic_error(fmt::format("the return wire of register '{}' collides with another object at "
+                                                   "({},{})",
+                                                   registers[i].pi_name, t.x, t.y));
             }
-            if (!used.insert(t).second)
+
+            const auto from = j == 0 ? out.get_tile(pins[i].input) : return_wire[j - 1];
+            const auto to   = j + 1 == return_wire.size() ? out.get_tile(pins[i].output) : return_wire[j + 1];
+            if (out.north_east(t) == from && out.south_west(t) == to)
             {
-                throw std::logic_error(fmt::format("two return wires share the tile ({},{})", t.x, t.y));
+                grid[t] = detail::edge_tile::RISING;
+            }
+            else if (out.north_west(t) == from && out.south_east(t) == to)
+            {
+                grid[t] = detail::edge_tile::FALLING;
+            }
+            else
+            {
+                grid[t] = detail::edge_tile::BLOCKED;
             }
         }
     }
 
     for (std::size_t i = 0; i < registers.size(); ++i)
     {
-        const auto& r    = registers[i];
-        const auto& p    = pins[i];
-        const auto& lane = lanes[i];
+        const auto& r = registers[i];
+        const auto& p = pins[i];
 
         const auto driver = out.source({.object = p.input, .index = 0});
         if (!driver)
@@ -1080,7 +1098,7 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
         out.set_name(previous, r.po_name);
 
         auto clock = out.get_clock_number(input_tile);
-        for (const auto& t : lane.tiles)
+        for (const auto& t : return_wires[i])
         {
             clock = static_cast<decltype(clock)>((clock + 1) % phases);
             if (out.get_clock_number(t) != clock)
@@ -1107,39 +1125,15 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
             .info        = r.info,
             .input_tile  = input_tile,
             .output_tile = output_tile,
-            .return_wire = lane.tiles,
-            .loop_length = loop_length(lane),
+            .return_wire = std::move(return_wires[i]),
+            .loop_length = best.target,
         });
     }
 
     // the remaining primary inputs in the top row and outputs in the bottom row of `lyt` get wires to the edge, which
-    // cross the return wires around them
-    detail::edge_grid grid{
-        .width = static_cast<int32_t>(out.width()),
-        .tiles = std::vector<detail::edge_tile>(static_cast<std::size_t>(out.width()) * out.height(),
-                                                detail::edge_tile::EMPTY),
-    };
-    out.foreach_object([&grid, &out](const auto& id) { grid[out.get_tile(id)] = detail::edge_tile::BLOCKED; });
-    for (const auto& r : result.registers)
-    {
-        for (std::size_t j = 0; j < r.return_wire.size(); ++j)
-        {
-            const auto& t    = r.return_wire[j];
-            const auto  from = j == 0 ? r.input_tile : r.return_wire[j - 1];
-            const auto  to   = j + 1 == r.return_wire.size() ? r.output_tile : r.return_wire[j + 1];
-            if (out.north_east(t) == from && out.south_west(t) == to)
-            {
-                grid[t] = detail::edge_tile::RISING;
-            }
-            else if (out.north_west(t) == from && out.south_east(t) == to)
-            {
-                grid[t] = detail::edge_tile::FALLING;
-            }
-        }
-    }
-
-    // the search window grows with the number of return wires a pin wire crosses, so the wires can take time cubic in
-    // the number of registers; a straight walk that searches only where it is blocked would take quadratic time
+    // cross the return wires around them; the search window grows with the number of return wires a pin wire crosses,
+    // so the wires can take time cubic in the number of registers; a straight walk that searches only where it is
+    // blocked would take quadratic time
     const auto extend = [&](const layouts::layout_object_id id, const bool upward)
     {
         const auto start = out.get_tile(id);
@@ -1233,8 +1227,8 @@ route_to_edge(const layouts::hexagonal_layout& lyt, const edge_grid& grid,
             return static_cast<int64_t>(inputs ? r.output_tile.x : r.input_tile.x);
         };
         const auto span  = 2 * static_cast<int64_t>(out.width());
-        const auto right = best_k < registers.size() ? pin_x(best_k) : pin_x(best_k - 1) + span;
-        const auto left  = best_k > 0 ? pin_x(best_k - 1) : right - span;
+        const auto right = best.k < registers.size() ? pin_x(best.k) : pin_x(best.k - 1) + span;
+        const auto left  = best.k > 0 ? pin_x(best.k - 1) : right - span;
         // twice the distance from the middle
         const auto distance = [&](const layouts::layout_object_id id)
         { return std::abs((2 * static_cast<int64_t>(out.get_tile(id).x)) - left - right); };
