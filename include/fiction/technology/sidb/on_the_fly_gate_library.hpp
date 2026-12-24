@@ -177,6 +177,20 @@ class on_the_fly_gate_library : public fcn::gate_library<sidb::layout, 60, 46>  
                lyt.is_ge(object) || lyt.is_le(object) || lyt.is_gt(object) || lyt.is_lt(object);
     }
     /**
+     * @brief Checks whether a tile needs a signal direction that Bestagon tiles do not provide.
+     *
+     * This is an optional interface function; `apply_gate_library` prints a warning if it returns `true` for a tile.
+     *
+     * @param lyt Pointy-top layout that contains the tile.
+     * @param t Tile to check.
+     * @return `true` iff a signal at `t` does not run from north to south.
+     */
+    [[nodiscard]] static bool has_unsupported_signal_direction(const layouts::hexagonal_gate_layout&            lyt,
+                                                               const fiction::layouts::layout_base::coordinate& t)
+    {
+        return skeleton_bestagon_library::has_unsupported_signal_direction(lyt, t);
+    }
+    /**
      * @brief Overrides the corresponding function in gate_library. Given a tile `t`, this function takes all necessary
      * information from the stored grid into account to design the correct gate representation for that tile. In
      * case there is no possible SiDB design, the function throws `gate_design_exception`.

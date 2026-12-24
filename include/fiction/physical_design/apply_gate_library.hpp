@@ -26,10 +26,13 @@
 #include "fiction/technology/sidb/layout.hpp"
 #include "fiction/utils/progress.hpp"
 
+#include <fmt/format.h>
+
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -226,11 +229,23 @@ class apply_gate_library_impl
     template <typename SetUpGate>
     void map_gates(const SetUpGate& set_up_gate)
     {
+        std::size_t                                     unsupported{};
+        std::optional<layouts::layout_base::coordinate> example{};
+
         utils::progress_reporter progress{on_progress, "mapping gates", mapping_count()};
         gate_lyt.foreach_object(
             [&, this](const auto& n)
             {
                 const auto t = gate_lyt.get_tile(n);
+
+                if constexpr (requires { GateLibrary::has_unsupported_signal_direction(gate_lyt, t); })
+                {
+                    if (GateLibrary::has_unsupported_signal_direction(gate_lyt, t))
+                    {
+                        ++unsupported;
+                        example = example.value_or(t);
+                    }
+                }
 
                 // retrieve the top-leftmost cell in tile t
                 const auto c =
@@ -240,6 +255,14 @@ class apply_gate_library_impl
                 assign_gate(c, set_up_gate(gate_lyt, t), n);
                 progress.advance();
             });
+
+        if (example)
+        {
+            std::cout << fmt::format("[w] the gate library has no tiles for the signal directions of {} objects, e.g., "
+                                     "at {}; their cells are incorrect",
+                                     unsupported, *example)
+                      << '\n';
+        }
     }
     /**
      * Assigns a gate implementation to the cells of its tile. Input and output cells of a cell grid receive the object
@@ -308,6 +331,9 @@ class apply_gate_library_impl
  * synchronization delay of its gate tile. The delay therefore also covers cells that are added to the zone later,
  * e.g., via cells. Input and output cells carry the names of their objects. An SiDB layout lies on the H-Si(100)-2x1
  * lattice.
+ *
+ * Bestagon tiles carry signals from north to south only. If objects of the layout need other directions, such as the
+ * return wires of `close_registers`, their cells are incorrect and a warning goes to the standard output.
  *
  * May pass through, and thereby throw, an `unsupported_gate_type_exception` or an
  * `unsupported_gate_orientation_exception`.

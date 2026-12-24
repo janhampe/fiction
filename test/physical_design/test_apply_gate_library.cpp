@@ -49,7 +49,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -810,4 +812,68 @@ TEST_CASE("Bestagon library rejects layouts that shift columns", "[apply-gate-li
     layout.create_pi("x", {0, 0});
 
     CHECK_THROWS_AS(apply_gate_library<bestagon_library>(layout), std::invalid_argument);
+}
+
+/**
+ * @brief Applies the Bestagon library and records what it prints.
+ * @param lyt Gate-level layout.
+ * @return Text written to the standard output.
+ */
+std::string bestagon_output(const hexagonal_gate_layout& lyt)
+{
+    const std::ostringstream captured{};
+
+    auto* const original = std::cout.rdbuf(captured.rdbuf());
+    try
+    {
+        static_cast<void>(apply_gate_library<bestagon_library>(lyt));
+    }
+    catch (...)
+    {
+        std::cout.rdbuf(original);
+        throw;
+    }
+    std::cout.rdbuf(original);
+
+    return captured.str();
+}
+
+TEST_CASE("Bestagon library warns about signals that do not run from north to south", "[apply-gate-library]")
+{
+    hexagonal_gate_layout lyt{arrangement::EVEN_ROW, {4, 4}, clocking::row()};
+
+    SECTION("southward wires")
+    {
+        const auto pi = lyt.create_pi("in", {1, 0});
+        const auto w1 = lyt.create_buf(pi, {2, 1});
+        const auto w2 = lyt.create_buf(w1, {1, 2});
+        lyt.create_po(w2, "out", {1, 3});
+
+        CHECK(bestagon_output(lyt).empty());
+    }
+
+    SECTION("U-turn and northward wire")
+    {
+        // down, turn, up: the turn and both rising wires need other tiles
+        const auto pi = lyt.create_pi("in", {1, 0});
+        const auto w1 = lyt.create_buf(pi, {2, 1});
+        const auto w2 = lyt.create_buf(w1, {2, 2});
+        const auto w3 = lyt.create_buf(w2, {3, 1});
+        lyt.create_buf(w3, {3, 0});
+
+        const auto output = bestagon_output(lyt);
+        CAPTURE(output);
+        CHECK(output.starts_with("[w]"));
+        CHECK(output.find(" 3 objects") != std::string::npos);
+        CHECK(std::ranges::count(output, '\n') == 1);
+    }
+
+    SECTION("sideways wire")
+    {
+        const auto pi = lyt.create_pi("in", {1, 0});
+        const auto w1 = lyt.create_buf(pi, {2, 1});
+        lyt.create_buf(w1, {3, 1});
+
+        CHECK(bestagon_output(lyt).find(" 2 objects") != std::string::npos);
+    }
 }

@@ -167,6 +167,10 @@ Raises:
     detail::register_apply_gate_library<fiction::sidb::bestagon_library, fiction::layouts::hexagonal_gate_layout>(
         m, "bestagon", R"doc(Map a pointy-top hexagonal gate layout to SiDBs with Bestagon.
 
+Bestagon tiles carry signals from north to south only. If objects need other
+directions, their cells are incorrect and a warning goes to the standard
+output.
+
 Args:
     layout: Hexagonal gate layout with staggered rows.
     on_progress: Optional callable receiving ``(task, completed, total)``

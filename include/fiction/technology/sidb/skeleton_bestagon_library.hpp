@@ -193,6 +193,23 @@ class skeleton_bestagon_library : public fcn::gate_library<sidb::layout, 60, 46>
         return p;
     }
 
+    /**
+     * @brief Checks for signals that `determine_port_routing` leaves out: those entering a tile from the side or the
+     * south, or leaving it to the side or the north.
+     *
+     * @param lyt Pointy-top layout that contains the tile.
+     * @param t Tile to check.
+     * @return `true` iff a signal at `t` does not run from north to south.
+     */
+    [[nodiscard]] static bool has_unsupported_signal_direction(const layouts::hexagonal_gate_layout&            lyt,
+                                                               const fiction::layouts::layout_base::coordinate& t)
+    {
+        return lyt.has_eastern_incoming_signal<false>(t) || lyt.has_south_eastern_incoming_signal<false>(t) ||
+               lyt.has_south_western_incoming_signal<false>(t) || lyt.has_western_incoming_signal<false>(t) ||
+               lyt.has_eastern_outgoing_signal<false>(t) || lyt.has_north_eastern_outgoing_signal<false>(t) ||
+               lyt.has_north_western_outgoing_signal<false>(t) || lyt.has_western_outgoing_signal<false>(t);
+    }
+
   private:
     // clang-format off
 

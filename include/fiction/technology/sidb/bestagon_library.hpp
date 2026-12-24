@@ -145,6 +145,20 @@ class bestagon_library : public fcn::gate_library<sidb::layout, 60, 46>  // widt
         throw fcn::unsupported_gate_type_exception(t);
     }
     /**
+     * @brief Checks whether a tile needs a signal direction that Bestagon tiles do not provide.
+     *
+     * This is an optional interface function; `apply_gate_library` prints a warning if it returns `true` for a tile.
+     *
+     * @param lyt Pointy-top layout that contains the tile.
+     * @param t Tile to check.
+     * @return `true` iff a signal at `t` does not run from north to south.
+     */
+    [[nodiscard]] static bool has_unsupported_signal_direction(const layouts::hexagonal_gate_layout&            lyt,
+                                                               const fiction::layouts::layout_base::coordinate& t)
+    {
+        return skeleton_bestagon_library::has_unsupported_signal_direction(lyt, t);
+    }
+    /**
      * Returns a map of all gate functions supported by the library and their respectively possible implementations.
      *
      * This is an optional interface function that is required by some algorithms.
