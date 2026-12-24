@@ -21,6 +21,7 @@
 #include "utils/blueprints/network_blueprints.hpp"
 #include "utils/clocked_simulation.hpp"
 
+#include <fiction/layouts/arrangement.hpp>
 #include <fiction/layouts/cartesian_layout.hpp>
 #include <fiction/layouts/clocking_scheme.hpp>
 #include <fiction/layouts/gate_layout.hpp>
@@ -396,12 +397,11 @@ TEST_CASE("Closing registers routes a return wire for each register", "[close-re
     auto [open, registers] = open_layout(source);
     REQUIRE(registers.size() == 1u);
 
-    // with four phases, the loop length is always a multiple of the period; with three, the return wire has to be
-    // extended for some distances
+    // the loop length has to become a multiple of the period, which takes different detours for different distances
     const auto phases = GENERATE(clocking::num_clks::FOUR, clocking::num_clks::THREE);
     open.replace_clocking_scheme(clocking::row(phases));
 
-    // the distance to the layout changes the rows the return wire spans, and with them the parity of its length
+    // the distance to the layout changes the length of the return wire
     close_registers_params ps{};
     ps.gap = GENERATE(0u, 1u, 2u, 3u);
     CAPTURE(ps.gap, static_cast<int>(phases));
@@ -439,7 +439,7 @@ TEST_CASE("Closing registers routes a return wire for each register", "[close-re
 
 TEST_CASE("Closing registers pads nested return wires to equal loop lengths", "[close-registers]")
 {
-    // the return wires of a shift register nest, so the inner ones need meanders
+    // the return wires of a shift register nest, so the inner ones need detours or meanders
     const auto stages = GENERATE(2u, 3u);
     const auto source = shift_register(stages);
 
@@ -512,11 +512,13 @@ TEST_CASE("Closing registers finds the split with the shortest loops", "[close-r
     using sequential_network = mockturtle::names_view<mockturtle::sequential<technology_network>>;
     const auto [name, source, columns, area, loop_length] =
         GENERATE(table<std::string, sequential_network, int32_t, uint64_t, uint32_t>({
-            {"4-stage shift register moved right", shift_register(4), 6, 28 * 26, 84},
-            {"5-stage shift register", shift_register(5), 0, 30 * 30, 96},
-            {"9-stage shift register", shift_register(9), 0, 52 * 46, 160},
-            {"16-stage shift register", shift_register(16), 0, 98 * 74, 292},
-            {"7-bit word moved right", delay_line_word(7), 14, 64 * 135, 324},
+            {"1-bit word", delay_line_word(1), 0, 5 * 18, 32},
+            {"3-stage shift register", shift_register(3), 0, 15 * 17, 40},
+            {"4-stage shift register moved right", shift_register(4), 6, 22 * 21, 52},
+            {"5-stage shift register moved right", shift_register(5), 13, 34 * 26, 72},
+            {"9-stage shift register", shift_register(9), 0, 41 * 42, 108},
+            {"16-stage shift register", shift_register(16), 0, 66 * 70, 176},
+            {"7-bit word moved right", delay_line_word(7), 14, 52 * 122, 256},
         }));
     CAPTURE(name);
 
@@ -532,6 +534,59 @@ TEST_CASE("Closing registers finds the split with the shortest loops", "[close-r
     check_return_wires(closed);
     check_pins_at_edge(closed.layout);
     CHECK(drvs(closed.layout) == 0u);
+}
+
+TEST_CASE("Closing registers runs return wires straight along a row", "[close-registers]")
+{
+    // no other wire is in the way on the left side, so the only sideways steps that change the row enter or leave the
+    // straight parts or are detours, which pad the loop by less than a period
+    const auto source = shift_register(1);
+
+    const auto gap = GENERATE(4u, 5u, 6u, 7u);
+    CAPTURE(gap);
+
+    auto [open, registers] = open_layout(source);
+    move_right(open, 1);
+    const auto  closed = close_registers(open, registers, {.gap = gap});
+    const auto& lyt    = closed.layout;
+
+    REQUIRE(closed.registers.size() == 1u);
+    const auto& wire = closed.registers[0].return_wire;
+
+    uint32_t level = 0;
+    for (std::size_t i = 1; i < wire.size(); ++i)
+    {
+        level += static_cast<uint32_t>(wire[i].y == wire[i - 1].y);
+    }
+    // two straight parts of at least `gap` steps, minus up to three detours
+    CHECK(level + 3u >= 2u * gap);
+
+    check_return_wires(closed);
+    check_pins_at_edge(lyt);
+    CHECK(drvs(lyt) == 0u);
+    check_sequential_function(source, closed);
+}
+
+TEST_CASE("Closing registers lengthens return wires without a straight part", "[close-registers]")
+{
+    // the pins are next to the rising wire, which leaves no room for a straight part or detours
+    const auto height = GENERATE(3, 4, 5, 6);
+    CAPTURE(height);
+
+    hexagonal_gate_layout open{arrangement::EVEN_ROW, {1, height}, clocking::row()};
+    auto                  signal = open.create_pi("r", {0, 0});
+    for (int32_t y = 1; y < height - 1; ++y)
+    {
+        signal = open.create_buf(signal, {0, y});
+    }
+    open.create_po(signal, "r_next", {0, height - 1});
+
+    const auto closed = close_registers(open, {{.pi_name = "r", .po_name = "r_next", .info = {}}});
+
+    // the return wire is at least two tiles longer than the straight wire, and the loop fills whole clock cycles
+    const auto shortest = static_cast<uint32_t>((2 * height) + 2);
+    CHECK(closed.registers[0].loop_length == ((shortest + 3u) / 4u) * 4u);
+    check_return_wires(closed);
 }
 
 TEST_CASE("Closing registers extends the primary inputs and outputs to the edge", "[close-registers]")
